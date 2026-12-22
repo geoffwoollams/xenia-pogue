@@ -10,7 +10,7 @@ save 02-input.patch 'src/xenia/hid/*.cc' 'src/xenia/hid/*.h'
 save 03-quiet.patch src/xenia/base src/xenia/cpu src/xenia/helper src/xenia/gpu/vulkan/vulkan_graphics_system.cc src/xenia/ui/vulkan src/xenia/kernel/xboxkrnl src/xenia/emulator.cc src/xenia/emulator.h
 save 06-resolution.patch src/xenia/gpu/vulkan/vulkan_command_processor.cc
 save 04-chosen-patches.patch 'src/xenia/patcher/*.cc'
-save 05-no-internet.patch 'src/xenia/kernel/xam/*.cc'
+save 05-no-internet.patch 'src/xenia/kernel/xam/*.cc' src/xenia/kernel/xsocket.cc
 # nothing left out (the icons and the dashboard's patch are fetch.sh's)
 left=$(comm -23 <(git -C build/xenia-edge diff --name-only | grep -vE '^assets/(icon|patches)/' | sort) \
     <(sed -n 's|^diff --git a/.* b/||p' patches/*.patch | sort))

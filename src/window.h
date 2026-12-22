@@ -15,15 +15,11 @@ namespace pogue {
 // Runs what xenia asks to have done on the UI thread, and the window's events.
 class AppContext final : public xe::ui::WindowedAppContext {
  public:
-  AppContext();
   void Run();
 
  protected:
   void NotifyUILoopOfPendingFunctions() override;
   void PlatformQuitFromUIThread() override {}
-
- private:
-  uint32_t wake_event_;
 };
 
 class GameWindow final : public xe::ui::Window {

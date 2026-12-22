@@ -62,5 +62,5 @@ known=' CMakeFiles boost_context ffmpeg-xenia glslang-build-info mbedtls-xenia m
 used=$(docker run --rm -v "$PWD:$PWD:ro" -w "$PWD/build/release" xenia-pogue-build ninja -t deps |
     grep -oP 'third_party/\K[^/ ]+(?=/)' | sort -u)
 for d in $used; do
-    [[ $known == *" $d "* ]] || grep -q "^$d " "$0" || { echo "no licence listed for $d" >&2; exit 1; }
+    [[ $known == *" $d "* ]] || grep -q "^$d " scripts/licences.sh || { echo "no licence listed for $d" >&2; exit 1; }
 done

@@ -14,6 +14,7 @@
 #include "third_party/fmt/include/fmt/format.h"
 #include "third_party/rapidjson/include/rapidjson/prettywriter.h"
 #include "third_party/rapidjson/include/rapidjson/stringbuffer.h"
+#include "third_party/utfcpp/source/utf8.h"
 #include "xenia/base/platform_amd64.h"
 #include "xenia/base/string.h"
 #include "xenia/emulator.h"
@@ -35,8 +36,9 @@ namespace {
 
 using Json = rapidjson::PrettyWriter<rapidjson::StringBuffer>;
 
-void Add(Json& json, const char* key, const std::string& value) {
+void Add(Json& json, const char* key, const std::string& text) {
   json.Key(key);
+  const std::string value = utf8::replace_invalid(text);
   json.String(value.c_str(), rapidjson::SizeType(value.size()));
 }
 
@@ -112,8 +114,19 @@ std::optional<Disc> ReadFile(const fs::path& path) {
 void Search(const fs::path& folder, int depth, std::vector<Disc>& found) {
   std::vector<fs::path> files, folders;
   std::error_code error;
-  for (const auto& entry : fs::directory_iterator(folder, fs::directory_options::skip_permission_denied, error)) {
+  fs::directory_iterator entries(folder, fs::directory_options::skip_permission_denied, error);
+  for (; !error && entries != fs::directory_iterator(); entries.increment(error)) {
+    const fs::directory_entry& entry = *entries;
+    std::error_code error;
+    if (!utf8::is_valid(entry.path().string())) {
+      // Its path couldn't be given as JSON
+      continue;
+    }
     if (entry.is_directory(error)) {
+      // A link can lead anywhere, such as a Wine prefix's z: to the whole disk
+      if (entry.is_symlink(error)) {
+        continue;
+      }
       // A package's own contents
       if (entry.path().extension() != ".data") {
         folders.push_back(entry.path());
@@ -195,6 +208,8 @@ Program ReadProgram(const fs::path& path) {
   const pid_t child = fork();
   if (!child) {
     close(ends[0]);
+    // A damaged file mustn't keep Pogue waiting
+    alarm(60);
     const Program program = LoadProgram(path);
     std::string all = program.hash + "\n" + program.name + "\n";
     all.append(program.icon.begin(), program.icon.end());
@@ -230,7 +245,7 @@ Program ReadProgram(const fs::path& path) {
 void PrintError(const std::string& message) { std::fprintf(stderr, "xenia-pogue: %s\n", message.c_str()); }
 
 fs::path DataFolder() {
-  if (const char* folder = std::getenv("XENIA_POGUE_DATA")) {
+  if (const char* folder = std::getenv("XENIA_POGUE_DATA"); folder && *folder) {
     return folder;
   }
   const char* data = std::getenv("XDG_DATA_HOME");
@@ -312,8 +327,10 @@ int PrintGames(const fs::path& given, const fs::path& icon_folder) {
     if (!icon_folder.empty() && !icon.empty()) {
       fs::create_directories(icon_folder, error);
       const fs::path file = icon_folder / fmt::format("{:08X}.png", first.title_id);
-      std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(icon.data()), std::streamsize(icon.size()));
-      Add(json, "icon", file.string());
+      std::ofstream image(file, std::ios::binary);
+      if (image.write(reinterpret_cast<const char*>(icon.data()), std::streamsize(icon.size())).flush()) {
+        Add(json, "icon", file.string());
+      }
     }
     json.Key("discs");
     json.StartArray();

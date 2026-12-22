@@ -1,8 +1,33 @@
+diff --git a/src/xenia/base/cvar.cc b/src/xenia/base/cvar.cc
+index 9b09448..9f88193 100644
+--- a/src/xenia/base/cvar.cc
++++ b/src/xenia/base/cvar.cc
+@@ -49,6 +49,10 @@ static std::string LaunchOptionsHelp(bool all) {
+ // Prints the text, or shows it in a message box when stdout reaches nobody.
+ [[noreturn]] static void ShowTextAndExit(xe::SimpleMessageBoxType type,
+                                          const std::string& text) {
++  if (type == xe::SimpleMessageBoxType::Error) {
++    std::cerr << text << std::endl;
++    exit(1);
++  }
+   if (xe::BeginConsoleOutput()) {
+     std::cout << text << std::endl;
+     xe::EndConsoleOutput();
 diff --git a/src/xenia/base/logging.cc b/src/xenia/base/logging.cc
-index 604d41c..706f55a 100644
+index 604d41c..a048cf3 100644
 --- a/src/xenia/base/logging.cc
 +++ b/src/xenia/base/logging.cc
-@@ -684,9 +684,7 @@ void FatalError(const std::string_view str) {
+@@ -571,6 +571,9 @@ void InitializeLogging(const std::string_view app_name) {
+ void ShutdownLogging() {
+   Logger* logger = logger_;
+   logger_ = nullptr;
++  if (!logger) {
++    return;
++  }
+ 
+   logger->~Logger();
+   memory::AlignedFree(logger);
+@@ -684,9 +687,7 @@ void FatalError(const std::string_view str) {
      ExitUnattended(EXIT_FAILURE, "fatal error");
    }
  
@@ -397,18 +422,22 @@ index 71d8d06..1cfcfc0 100644
    uint8_t current_disc_number_ = 0;
    std::unique_ptr<kernel::util::GameInfoDatabase> game_info_database_;
 diff --git a/src/xenia/gpu/vulkan/vulkan_graphics_system.cc b/src/xenia/gpu/vulkan/vulkan_graphics_system.cc
-index 6a100dc..9480cf5 100644
+index 6a100dc..ade7c73 100644
 --- a/src/xenia/gpu/vulkan/vulkan_graphics_system.cc
 +++ b/src/xenia/gpu/vulkan/vulkan_graphics_system.cc
-@@ -35,10 +35,7 @@ X_STATUS VulkanGraphicsSystem::Setup(cpu::Processor* processor,
-         "Unable to initialize the Vulkan graphics subsystem.\n"
-         "\n"
-         "Ensure that you have the latest drivers for your GPU and that it "
+@@ -31,14 +31,7 @@ X_STATUS VulkanGraphicsSystem::Setup(cpu::Processor* processor,
+   provider_ = xe::ui::vulkan::VulkanProvider::Create(true, with_presentation);
+   if (!provider_) {
+     XELOGE("Vulkan provider creation failed");
+-    xe::FatalError(
+-        "Unable to initialize the Vulkan graphics subsystem.\n"
+-        "\n"
+-        "Ensure that you have the latest drivers for your GPU and that it "
 -        "supports Vulkan.\n"
 -        "\n"
 -        "See https://xenia.jp/faq/ for more information and a list of "
 -        "supported GPUs.");
-+        "supports Vulkan.");
++    xe::FatalError("the graphics card or the sound could not be used");
    }
    return GraphicsSystem::Setup(processor, kernel_state, app_context,
                                 with_presentation);

@@ -20,6 +20,19 @@ index 59d5bc0..e209d51 100644
      XELOGI("XamSwapDisc: GetNewDiscPath returned path {}.",
             xe::strip_pii(xe::path_to_utf8(new_disc_path)));
  
+diff --git a/src/xenia/kernel/xam/xam_net.cc b/src/xenia/kernel/xam/xam_net.cc
+index 9473437..823df7f 100644
+--- a/src/xenia/kernel/xam/xam_net.cc
++++ b/src/xenia/kernel/xam/xam_net.cc
+@@ -958,7 +958,7 @@ dword_result_t NetDll_XNetDnsLookup_entry(dword_t caller, lpstring_t host,
+   if (pdns) {
+     XNDNS result = {};
+     result.status = int32_t(X_WSAError::X_WSAHOST_NOT_FOUND);
+-    if (host) {
++    if (host && XNetEnabled()) {
+       const std::string name(host.value());
+       // A lookup blocks for as long as the resolver takes.
+       kernel_state()->RunBlockingIo(
 diff --git a/src/xenia/kernel/xam/xam_ui.cc b/src/xenia/kernel/xam/xam_ui.cc
 index 3e8c6be..e30c4c4 100644
 --- a/src/xenia/kernel/xam/xam_ui.cc
@@ -304,3 +317,52 @@ index dea185f..9836144 100644
      const auto server = ResolveIPv4(host);
      if (!server) {
        XELOGW("Title servers: {} has no IPv4 address", host);
+diff --git a/src/xenia/kernel/xsocket.cc b/src/xenia/kernel/xsocket.cc
+index 1b30240..74f5c08 100644
+--- a/src/xenia/kernel/xsocket.cc
++++ b/src/xenia/kernel/xsocket.cc
+@@ -1098,6 +1098,11 @@ void XSocket::RunCooperatively(asio::error_code& ec, RetryMode mode,
+   }
+ }
+ 
++// With the network off, a game's own sockets only reach this computer.
++static bool OutOfReach(const asio::ip::address_v4& address) {
++  return !xam::XNetEnabled() && !address.is_loopback();
++}
++
+ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
+   auto* addr_in = reinterpret_cast<N_XSOCKADDR_IN*>(name);
+   uint32_t address = addr_in->sin_addr;
+@@ -1133,6 +1138,10 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
+ 
+   asio::ip::address_v4 addr(address);
+   uint16_t port = addr_in->sin_port;
++  if (OutOfReach(addr)) {
++    last_error_ = 10051;  // WSAENETUNREACH
++    return X_STATUS_UNSUCCESSFUL;
++  }
+ 
+   asio::error_code ec;
+ 
+@@ -1277,6 +1286,10 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
+ 
+   asio::ip::address_v4 addr(name->sin_addr);
+   uint16_t port = name->sin_port;
++  if (OutOfReach(addr)) {
++    // Nor does anyone reach the game
++    addr = asio::ip::address_v4::loopback();
++  }
+ 
+   // Reject duplicate active binds (Xbox 360 behaviour).  SO_REUSEADDR is set
+   // on stream sockets for TIME_WAIT reclaiming but games expect a second bind
+@@ -1634,6 +1647,10 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
+     if (to) {
+       asio::ip::address_v4 addr(to->sin_addr);
+       uint16_t port = to->sin_port;
++      if (OutOfReach(addr)) {
++        last_error_ = 10051;  // WSAENETUNREACH
++        return -1;
++      }
+       asio::ip::udp::endpoint endpoint(addr, port);
+ 
+       RunCooperatively(ec, RetryMode::kSend, [&]() {

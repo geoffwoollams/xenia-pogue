@@ -106,8 +106,6 @@ MouseEvent::Button ButtonFor(uint8_t button) {
 
 }  // namespace
 
-AppContext::AppContext() : wake_event_(SDL_EVENT_USER) {}
-
 void AppContext::NotifyUILoopOfPendingFunctions() { Wake(); }
 
 void AppContext::Run() {

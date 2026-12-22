@@ -1,6 +1,8 @@
 <p align="center"><img src=".github/xenia-pogue.svg" width="128" alt=""></p>
 
-# xenia-pogue
+<h1 align="center">xenia-pogue</h1>
+
+<p align="center"><i>Xbox 360 games, no emulator in sight.</i></p>
 
 Runs Xbox 360 games for [Pogue](https://github.com/geoffwoollams/pogue). It is
 [xenia-edge](https://github.com/has207/xenia-edge) without its interface: no menus, launcher or settings window. The game

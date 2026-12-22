@@ -19,6 +19,7 @@
 #include "third_party/fmt/include/fmt/format.h"
 #include "third_party/rapidjson/include/rapidjson/prettywriter.h"
 #include "third_party/rapidjson/include/rapidjson/stringbuffer.h"
+#include "third_party/utfcpp/source/utf8.h"
 #include "window.h"
 #include "xenia/apu/sdl/sdl_audio_system.h"
 #include "xenia/base/cvar.h"
@@ -321,7 +322,7 @@ int PrintControllers() {
     json.Key("id");
     json.String(id.c_str());
     json.Key("name");
-    json.String(device.display_name.c_str());
+    json.String(utf8::replace_invalid(device.display_name).c_str());
     json.EndObject();
   }
   json.EndArray();
@@ -395,6 +396,9 @@ int Main(std::vector<std::string> args) {
   if (command == "launch" && rest.size() == 1) {
     std::error_code error;
     launch.path = fs::absolute(rest[0], error);
+    if (fs::exists(launch.path / "default.xex", error)) {
+      launch.path /= "default.xex";
+    }
     if (!fs::exists(launch.path, error)) {
       PrintError("the game's files are missing");
       return 1;
