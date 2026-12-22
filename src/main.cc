@@ -85,6 +85,8 @@ void ApplySettings(const std::vector<std::string>& more) {
       // No looking for other players on the network, and no word of shaders being made
       "--network_transport=off",
       "--shader_status_overlay=false",
+      // Twice the console's resolution where the graphics card is up to it
+      "--draw_resolution_scale_x=0",
       "--user_language=" + std::to_string(int(SystemLanguage())),
       // Keys near the left hand, the right stick on the arrows
       "--keybind_a=0x20",

@@ -1,0 +1,45 @@
+diff --git a/src/xenia/gpu/vulkan/vulkan_command_processor.cc b/src/xenia/gpu/vulkan/vulkan_command_processor.cc
+index 7d7dfdd..4d07c46 100644
+--- a/src/xenia/gpu/vulkan/vulkan_command_processor.cc
++++ b/src/xenia/gpu/vulkan/vulkan_command_processor.cc
+@@ -36,6 +36,7 @@
+ #include "xenia/ui/vulkan/vulkan_util.h"
+ 
+ DECLARE_bool(clear_memory_page_state);
++DECLARE_int32(draw_resolution_scale_x);
+ DECLARE_bool(gpu_debug_markers);
+ DECLARE_bool(memexport_enable);
+ DECLARE_bool(submit_on_primary_buffer_end);
+@@ -448,6 +449,32 @@ bool VulkanCommandProcessor::SetupContext() {
+   bool draw_resolution_scale_not_clamped =
+       TextureCache::GetConfigDrawResolutionScale(draw_resolution_scale_x,
+                                                  draw_resolution_scale_y);
++  // 0 lets the device decide: twice the resolution on a graphics card with the
++  // memory for it, the console's own on a processor's graphics.
++  if (cvars::draw_resolution_scale_x == 0) {
++    const ui::vulkan::VulkanInstance::Functions& ifn =
++        vulkan_device->vulkan_instance()->functions();
++    VkPhysicalDeviceProperties physical_properties;
++    ifn.vkGetPhysicalDeviceProperties(vulkan_device->physical_device(),
++                                      &physical_properties);
++    VkPhysicalDeviceMemoryProperties physical_memory;
++    ifn.vkGetPhysicalDeviceMemoryProperties(vulkan_device->physical_device(),
++                                            &physical_memory);
++    VkDeviceSize local_memory = 0;
++    for (uint32_t i = 0; i < physical_memory.memoryHeapCount; ++i) {
++      if (physical_memory.memoryHeaps[i].flags &
++          VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
++        local_memory =
++            std::max(local_memory, physical_memory.memoryHeaps[i].size);
++      }
++    }
++    const bool twice = physical_properties.deviceType ==
++                           VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
++                       local_memory >= (VkDeviceSize(7) << 29);
++    draw_resolution_scale_x = draw_resolution_scale_y = twice ? 2 : 1;
++    XELOGI("Draw resolution scale chosen for {}: {}x",
++           physical_properties.deviceName, draw_resolution_scale_x);
++  }
+   // Check if sparse binding is supported for resolution scaling
+   bool has_sparse_binding = device_properties.sparseBinding &&
+                             device_properties.sparseResidencyBuffer;

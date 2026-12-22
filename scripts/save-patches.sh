@@ -7,7 +7,8 @@ save() { # <patch> <path>...
 }
 save 01-build.patch CMakeLists.txt third_party/CMakeLists.txt src/xenia/CMakeLists.txt 'src/xenia/*/CMakeLists.txt'
 save 02-input.patch 'src/xenia/hid/*.cc' 'src/xenia/hid/*.h'
-save 03-quiet.patch src/xenia/base src/xenia/cpu src/xenia/helper src/xenia/gpu src/xenia/ui/vulkan src/xenia/kernel/xboxkrnl src/xenia/emulator.cc src/xenia/emulator.h
+save 03-quiet.patch src/xenia/base src/xenia/cpu src/xenia/helper src/xenia/gpu/vulkan/vulkan_graphics_system.cc src/xenia/ui/vulkan src/xenia/kernel/xboxkrnl src/xenia/emulator.cc src/xenia/emulator.h
+save 06-resolution.patch src/xenia/gpu/vulkan/vulkan_command_processor.cc
 save 04-chosen-patches.patch 'src/xenia/patcher/*.cc'
 save 05-no-internet.patch 'src/xenia/kernel/xam/*.cc'
 # nothing left out (the icons are fetch.sh's)
