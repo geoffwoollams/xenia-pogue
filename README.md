@@ -10,6 +10,8 @@ opens in a window of its own, with its own name, and the program ends when the g
 
 It is one program of about 25 MB (7 MB to download) for 64-bit Linux (glibc 2.35 or later), and needs a graphics card with Vulkan.
 
+[DESIGN.md](DESIGN.md) explains how it all works and why.
+
 ## Using it
 
 ```
@@ -39,18 +41,6 @@ format as wine-pogue's `downloads.txt`.
 
 When a disc image or a game folder is dropped on Pogue, `info` says what it is and `patches` what can be changed in it.
 To play, Pogue runs `launch` and waits for it to return.
-
-## Building
-
-```
-scripts/fetch.sh            # xenia-edge at the commit upstream.txt names, with patches/ over it
-scripts/build.sh            # dist/xenia-pogue, built in a container (docker/Dockerfile)
-scripts/build.sh --fast     # the same without link-time optimisation, for trying a change
-scripts/save-patches.sh     # changes made in build/xenia-edge, back into patches/
-scripts/release.sh <tag>    # everything a release publishes, into dist/<tag>/
-```
-
-`src/` is the program itself, and `patches/` is what is changed in xenia-edge. [DESIGN.md](DESIGN.md) says why.
 
 ## Licences
 
