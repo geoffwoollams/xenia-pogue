@@ -14,5 +14,5 @@
 #
 # ---- entries
 
-runtime v0.1.0 a8f6f865f53b057471eed171f805e3309e81b5e659daa2a6b1971be7ce50d397 0 https://github.com/geoffwoollams/xenia-pogue/releases/download/v0.1.0/xenia-pogue-x86_64.tar.xz
+runtime v0.1.0 776327d150b59139ee679a2c9779ad2c5338841e2bedc6b7ab2b7bd7f39c7889 0 https://github.com/geoffwoollams/xenia-pogue/releases/download/v0.1.0/xenia-pogue-x86_64.tar.xz
 patches 6233afac92fa05f988ffe9ac4c79ba4a783979c0 c19c66e8d597609c31c256446b1df48558355fcb895b61efaf7f255f8891743f 0 https://github.com/xenia-canary/game-patches/archive/6233afac92fa05f988ffe9ac4c79ba4a783979c0.tar.gz
