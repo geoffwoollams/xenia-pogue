@@ -24,7 +24,7 @@ xenia-pogue launch PATH                  # shows the game, returns when it ends
 ```
 
 `PATH` is a disc image (`.iso`, `.zar`), a folder with a `default.xex` in it, a Games on Demand or Xbox Live Arcade
-package, or a folder with any of those somewhere inside. F11 or Alt+Enter goes in and out of full screen.
+package. `info` also takes a folder with any of those somewhere inside, and gives each game's own `path` for `launch`. F11 or Alt+Enter goes in and out of full screen.
 
 Saves, profiles, shader caches and `log.txt` live in `~/.local/share/xenia-pogue/`, or in the folder `XENIA_POGUE_DATA`
 names. Game patches are read from `patches/` there.
