@@ -1,0 +1,17 @@
+# xenia-pogue downloads: what Pogue downloads for Xbox 360 games. Same format as wine-pogue's downloads.txt, so the same
+# reader and make-offline.sh handle it.
+#
+# One line each:  <name> <version> <sha256> <min-pogue> <source> [<source> ...]
+#   name       runtime     xenia-pogue (tar.xz): unpack anywhere, run xenia-pogue
+#              patches     game patches, from their authors' own repository: its patches/*.patch.toml go into patches/ in
+#                          xenia-pogue's data folder. They have no licence, so they are never copied into a release here
+#   version    the release tag, or the archive's commit
+#   sha256     what the file must hash to; nothing that doesn't is used
+#   min-pogue  the oldest Pogue release the entry is for; 0 for any
+#   source     an https:// address, tried in order
+#
+# To offer newer game patches: put in the newer commit and what its archive hashes to.
+#
+# ---- entries
+
+patches 6233afac92fa05f988ffe9ac4c79ba4a783979c0 c19c66e8d597609c31c256446b1df48558355fcb895b61efaf7f255f8891743f 0 https://github.com/xenia-canary/game-patches/archive/6233afac92fa05f988ffe9ac4c79ba4a783979c0.tar.gz

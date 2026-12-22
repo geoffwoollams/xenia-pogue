@@ -1,0 +1,306 @@
+diff --git a/src/xenia/kernel/xam/xam_content.cc b/src/xenia/kernel/xam/xam_content.cc
+index 59d5bc0..e209d51 100644
+--- a/src/xenia/kernel/xam/xam_content.cc
++++ b/src/xenia/kernel/xam/xam_content.cc
+@@ -914,16 +914,13 @@ dword_result_t XamSwapDisc_entry(
+ 
+   kernel_state()->emulator()->EjectDisc();
+ 
+-  std::u16string text_message = xe::load_and_swap<std::u16string>(
+-      kernel_state()->memory()->TranslateVirtual(error_message->stringTextPtr));
+-
+   std::string error_dialog_message;
+ 
+   // Loop until user provides the correct disc
+   while (true) {
+     const std::filesystem::path new_disc_path =
+         kernel_state()->emulator()->GetNewDiscPath(
+-            xe::to_utf8(text_message) + "\n\n" + error_dialog_message);
++            disc_number, !error_dialog_message.empty());
+     XELOGI("XamSwapDisc: GetNewDiscPath returned path {}.",
+            xe::strip_pii(xe::path_to_utf8(new_disc_path)));
+ 
+diff --git a/src/xenia/kernel/xam/xam_ui.cc b/src/xenia/kernel/xam/xam_ui.cc
+index 3e8c6be..e30c4c4 100644
+--- a/src/xenia/kernel/xam/xam_ui.cc
++++ b/src/xenia/kernel/xam/xam_ui.cc
+@@ -20,11 +20,11 @@
+ #include <vector>
+ 
+ #include "third_party/utfcpp/source/utf8.h"
+-#include "xenia/app/emulator_window.h"
+ #include "xenia/base/png_utils.h"
+ #include "xenia/base/string.h"
+ #include "xenia/base/system.h"
+ #include "xenia/base/utf8.h"
++#include "xenia/emulator.h"
+ #include "xenia/hid/input_system.h"
+ #include "xenia/kernel/guest_scheduler.h"
+ #include "xenia/kernel/kernel_state.h"
+@@ -34,14 +34,12 @@
+ #include "xenia/kernel/xam/xam_state.h"
+ #include "xenia/kernel/xmodule.h"
+ #include "xenia/kernel/xthread.h"
+-#include "xenia/ui/file_picker.h"
+ #include "xenia/ui/imgui_dialog.h"
+ #include "xenia/ui/imgui_drawer.h"
+ #include "xenia/ui/imgui_guest_notification.h"
+ 
+ #include "xenia/kernel/xam/live_friends.h"
+ #include "xenia/kernel/xam/ui/create_profile_ui.h"
+-#include "xenia/kernel/xam/ui/friends_ui.h"
+ #include "xenia/kernel/xam/ui/game_achievements_ui.h"
+ #include "xenia/kernel/xam/ui/passcode_ui.h"
+ #include "xenia/kernel/xam/ui/signin_ui.h"
+@@ -933,9 +931,7 @@ dword_result_t XamShowMarketplaceUIEx_entry(dword_t user_index, dword_t ui_type,
+       break;
+   }
+ 
+-  desc +=
+-      "\nNote that since Xenia cannot access Xbox Marketplace, any DLC must be "
+-      "installed manually using File -> Install Content.";
++  desc += "\nXbox Marketplace can't be reached.";
+ 
+   switch (ui_type) {
+     case X_MARKETPLACE_ENTRYPOINT::ContentList:
+@@ -945,9 +941,7 @@ dword_result_t XamShowMarketplaceUIEx_entry(dword_t user_index, dword_t ui_type,
+     case X_MARKETPLACE_ENTRYPOINT::ContentItem:
+       if (is_xbla_unlock_offer) {
+         desc +=
+-            "\n\nTo start trial games in full mode, set license_mask to 1 in "
+-            "Xenia config file.\n\nDo you wish to change license_mask to 1 for "
+-            "*this session*?";
++            "\n\nDo you wish to play the full game for *this session*?";
+         buttons.push_back("Yes");
+         buttons.push_back("No");
+       } else {
+@@ -1029,10 +1023,7 @@ dword_result_t XamShowMarketplaceDownloadItemsUI_entry(
+     desc += fmt::format("\n0x{:16X}", offers[i].get());
+   }
+ 
+-  desc +=
+-      "\n\nNote that since Xenia cannot access Xbox Marketplace, any DLC "
+-      "must "
+-      "be installed manually using File -> Install Content.";
++  desc += "\n\nXbox Marketplace can't be reached.";
+ 
+   const Emulator* emulator = kernel_state()->emulator();
+   xe::ui::ImGuiDrawer* imgui_drawer = emulator->imgui_drawer();
+@@ -1364,34 +1355,9 @@ dword_result_t XamShowAchievementsUI_entry(dword_t user_index,
+ }
+ DECLARE_XAM_EXPORT1(XamShowAchievementsUI, kUserProfiles, kImplemented);
+ 
+-// Guide pages of Live open for a user signed in to it, or any for
+-// XUSER_INDEX_ANY, while no other system UI is up.
+-static bool LiveGuideAvailable(uint32_t user_index) {
+-  auto* xam = kernel_state()->xam_state();
+-  bool live = false;
+-  for (uint32_t i = 0; i < XUserMaxUserCount; ++i) {
+-    if (user_index == XUserIndexAny || user_index == i) {
+-      const auto* profile = xam->GetUserProfile(i);
+-      live |= profile && profile->IsLiveEnabled();
+-    }
+-  }
+-  return live && !xam->IsUIActive();
+-}
+-
++// Guide pages of Live only open for a user signed in to it, and nobody is.
+ dword_result_t XamShowFriendsUI_entry(dword_t user_index) {
+-  if (!LiveGuideAvailable(user_index)) {
+-    return X_ERROR_ACCESS_DENIED;
+-  }
+-  kernel_state()->xam_state()->is_xam_dialog_present_.store(true);
+-
+-  auto* emulator = kernel_state()->emulator();
+-  return xeXamDispatchDialogAsync<ui::FriendsUI>(
+-      [&]() {
+-        return new ui::FriendsUI(emulator->imgui_drawer(),
+-                                 emulator->input_system(),
+-                                 emulator->live_friends(), user_index);
+-      },
+-      [](ui::FriendsUI*) {});
++  return X_ERROR_ACCESS_DENIED;
+ }
+ DECLARE_XAM_EXPORT1(XamShowFriendsUI, kUserProfiles, kImplemented);
+ 
+@@ -1399,26 +1365,7 @@ dword_result_t XamShowGameInviteUI_entry(dword_t user_index,
+                                          lpqword_t recipients_ptr,
+                                          dword_t recipient_count,
+                                          lpu16string_t text_ptr) {
+-  if (recipient_count > kFriendsLimit || (recipient_count && !recipients_ptr)) {
+-    return X_ERROR_INVALID_PARAMETER;
+-  }
+-  if (!LiveGuideAvailable(user_index)) {
+-    return X_ERROR_ACCESS_DENIED;
+-  }
+-  kernel_state()->xam_state()->is_xam_dialog_present_.store(true);
+-
+-  const xe::be<uint64_t>* recipients = recipients_ptr;
+-  std::vector<uint64_t> xuids(recipients, recipients + recipient_count);
+-  std::u16string text = text_ptr ? text_ptr.value() : std::u16string();
+-  auto* emulator = kernel_state()->emulator();
+-  return xeXamDispatchDialogAsync<ui::GameInviteUI>(
+-      [&]() {
+-        return new ui::GameInviteUI(emulator->imgui_drawer(),
+-                                    emulator->input_system(),
+-                                    emulator->live_friends(), user_index,
+-                                    std::move(xuids), std::move(text));
+-      },
+-      [](ui::GameInviteUI*) {});
++  return X_ERROR_ACCESS_DENIED;
+ }
+ DECLARE_XAM_EXPORT1(XamShowGameInviteUI, kUserProfiles, kImplemented);
+ 
+diff --git a/src/xenia/kernel/xam/xam_xnet.cc b/src/xenia/kernel/xam/xam_xnet.cc
+index dea185f..9836144 100644
+--- a/src/xenia/kernel/xam/xam_xnet.cc
++++ b/src/xenia/kernel/xam/xam_xnet.cc
+@@ -40,8 +40,6 @@
+ #include "xenia/kernel/xthread.h"
+ #include "xenia/memory.h"
+ #include "xenia/net/host_interfaces.h"
+-#include "xenia/net/internet_transport.h"
+-#include "xenia/net/nostr/relay_pool.h"
+ #include "xenia/net/packet_transport.h"
+ 
+ DEFINE_string(network_transport, "tunnel",
+@@ -82,45 +80,12 @@ DEFINE_string(network_tunnel_address, "255.255.255.255",
+               "Where the network tunnel sends: the LAN broadcast address "
+               "or the IPv4 address of one other instance.",
+               "Network");
+-DEFINE_bool(network_live_local_only, false,
++DEFINE_bool(network_live_local_only, true,
+             "Keeps Live sessions on the local network. They aren't listed on "
+             "the Nostr relays, searches don't look there and players over "
+             "the internet can't join them. Files titles kept on Live aren't "
+             "downloaded.",
+             "Network");
+-DEFINE_string(network_test_room, "",
+-              "For testing play over the internet: Xenia instances that set "
+-              "the same room name join each other's network, as if they were "
+-              "on one LAN. Anyone who knows the name can join. Empty leaves "
+-              "it off.",
+-              "Network");
+-DEFINE_string(network_nostr_relays,
+-              "wss://nos.lol,wss://nostr.mom,wss://offchain.pub,"
+-              "wss://nostr.bitcoiner.social,wss://relay.nostr.net,"
+-              "wss://yabu.me,wss://relay.ditto.pub,wss://relay.snort.social",
+-              "Nostr relays, separated by commas, through which Xenia "
+-              "instances find each other to play over the internet.",
+-              "Network");
+-UPDATE_from_string(
+-    network_nostr_relays, 2026, 12, 17, 15,
+-    "wss://nos.lol wss://nostr.mom wss://offchain.pub "
+-    "wss://nostr.bitcoiner.social wss://relay.nostr.net "
+-    "wss://yabu.me wss://relay.ditto.pub wss://relay.snort.social");
+-DEFINE_bool(network_upnp, true,
+-            "Asks the router, with UPnP, to forward the ports Live sessions "
+-            "use from the internet while they last, so players behind "
+-            "stricter NATs can reach this one.",
+-            "Network");
+-DEFINE_string(network_stun_servers,
+-              "stun.cloudflare.com:3478,stun.l.google.com:19302",
+-              "STUN servers, as host:port separated by commas, that tell "
+-              "Xenia its public address for play over the internet. "
+-              "Connections use the first. The first two that answer also "
+-              "tell what kind of NAT this network has. Empty reaches only "
+-              "instances on the same network.",
+-              "Network");
+-UPDATE_from_string(network_stun_servers, 2026, 12, 17, 15,
+-                   "stun.cloudflare.com:3478 stun.l.google.com:19302");
+ DEFINE_string(network_title_servers, "",
+               "Servers, as host names or IPv4 addresses separated by commas, "
+               "that titles find in place of their publisher's servers on "
+@@ -241,56 +206,6 @@ std::unique_ptr<net::secure::PacketTransport> OpenTransport(
+   return transport;
+ }
+ 
+-// Adds the instances in this console's Live sessions and network_test_room to
+-// |lan| unless there are no relays or the STUN server doesn't parse. Sessions
+-// are listed under |title_id| for copies of the title with |lan_key|.
+-std::unique_ptr<net::secure::PacketTransport> AddInternet(
+-    KernelState* kernel_state,
+-    std::unique_ptr<net::secure::PacketTransport> lan, uint32_t title_id,
+-    const net::Key& lan_key) {
+-  net::InternetConfig config;
+-  config.relays = net::nostr::SplitRelayList(cvars::network_nostr_relays);
+-  if (config.relays.empty()) {
+-    XELOGE("XNet: no Nostr relays to find other instances through");
+-    return lan;
+-  }
+-  // Separated like relays.
+-  for (const std::string& stun :
+-       net::nostr::SplitRelayList(cvars::network_stun_servers)) {
+-    const size_t colon = stun.rfind(':');
+-    uint32_t port = 0;
+-    bool valid = colon != std::string::npos && colon;
+-    if (valid) {
+-      const char* digits_end = stun.data() + stun.size();
+-      const auto [end, error] =
+-          std::from_chars(stun.data() + colon + 1, digits_end, port);
+-      valid =
+-          error == std::errc() && end == digits_end && port && port <= 0xFFFF;
+-    }
+-    if (!valid) {
+-      XELOGE("XNet: \"{}\" is not a STUN server as host:port", stun);
+-      return lan;
+-    }
+-    config.stun_servers.push_back({stun.substr(0, colon), uint16_t(port)});
+-  }
+-  if (!config.stun_servers.empty()) {
+-    config.room.stun_host = config.stun_servers[0].host;
+-    config.room.stun_port = config.stun_servers[0].port;
+-  }
+-  XELOGI("XNet: Live sessions reach the internet through {} Nostr relays",
+-         config.relays.size());
+-  const std::string& room = cvars::network_test_room;
+-  config.test_room.assign(room.begin(), room.end());
+-  config.listings.title_id = title_id;
+-  config.listings.title_version = kernel_state->emulator()->title_version();
+-  config.listings.title_secret.assign(lan_key.begin(), lan_key.end());
+-  config.upnp = cvars::network_upnp;
+-  config.relays_reached = [kernel_state] {
+-    ShowLiveToast(kernel_state, "Relay Connected");
+-  };
+-  return net::OpenInternetTransport(std::move(lan), std::move(config));
+-}
+-
+ // Titles with cross-platform System Link play on the host network as a
+ // machine of the interface's subnet.
+ std::unique_ptr<net::secure::PacketTransport> OpenCrossPlatformTransport(
+@@ -477,11 +392,6 @@ std::unique_ptr<net::XNet> CreateXNet(KernelState* kernel_state,
+     transport = OpenCrossPlatformTransport(*association.cross_platform, port);
+   } else {
+     transport = OpenTransport(kernel_state->xconfig()->mac_address());
+-    if (transport && cvars::network_transport == "tunnel" &&
+-        !cvars::network_live_local_only) {
+-      transport = AddInternet(kernel_state, std::move(transport),
+-                              kernel_state->emulator()->game_title_id(), key);
+-    }
+   }
+   if (!transport) {
+     return nullptr;
+@@ -521,10 +431,22 @@ std::shared_ptr<net::XNet> GetXNet(KernelState* kernel_state) {
+   return kernel_state->GetKernelModule<XamModule>("xam.xex")->xnet();
+ }
+ 
++static std::vector<std::string> SplitList(std::string_view text) {
++  std::vector<std::string> entries;
++  while (!text.empty()) {
++    const size_t end = std::min(text.find_first_of(", "), text.size());
++    if (end) {
++      entries.emplace_back(text.substr(0, end));
++    }
++    text.remove_prefix(std::min(end + 1, text.size()));
++  }
++  return entries;
++}
++
+ std::vector<ListedTitleServer> ListTitleServers() {
+   std::vector<ListedTitleServer> servers;
+   for (const std::string& host :
+-       net::nostr::SplitRelayList(cvars::network_title_servers)) {
++       SplitList(cvars::network_title_servers)) {
+     const auto server = ResolveIPv4(host);
+     if (!server) {
+       XELOGW("Title servers: {} has no IPv4 address", host);

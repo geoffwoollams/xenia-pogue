@@ -1,0 +1,267 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a505f68..aea02c4 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -364,13 +364,7 @@ else()
+       pthread
+     )
+   elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+-    find_package(PkgConfig REQUIRED)
+-    pkg_check_modules(GTK3 REQUIRED gtk+-x11-3.0)
+-    include_directories(${GTK3_INCLUDE_DIRS})
+-    link_directories(${GTK3_LIBRARY_DIRS})
+-    add_compile_options(${GTK3_CFLAGS_OTHER})
+-
+-    link_libraries(stdc++fs dl lz4 m pthread rt)
++    link_libraries(stdc++fs dl $<IF:$<BOOL:${XENIA_POGUE_SRC}>,:liblz4.a,lz4> m pthread rt)
+ 
+     # Link group so executables resolve circular static-lib deps.
+     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--start-group")
+diff --git a/src/xenia/CMakeLists.txt b/src/xenia/CMakeLists.txt
+index 311b495..b370715 100644
+--- a/src/xenia/CMakeLists.txt
++++ b/src/xenia/CMakeLists.txt
+@@ -40,8 +40,7 @@ if(APPLE)
+   add_subdirectory(ui/metal)
+ endif()
+ add_subdirectory(vfs)
+-add_subdirectory(app/discord)
+-add_subdirectory(app)
++add_subdirectory(${XENIA_POGUE_SRC} ${CMAKE_BINARY_DIR}/xenia-pogue)
+ 
+ if(WIN32)
+   add_subdirectory(apu/xaudio2)
+diff --git a/src/xenia/kernel/CMakeLists.txt b/src/xenia/kernel/CMakeLists.txt
+index 426f924..158a772 100644
+--- a/src/xenia/kernel/CMakeLists.txt
++++ b/src/xenia/kernel/CMakeLists.txt
+@@ -1,5 +1,8 @@
+ add_library(xenia-kernel STATIC)
+ xe_platform_sources(xenia-kernel ${CMAKE_CURRENT_SOURCE_DIR} RECURSIVE)
++get_target_property(_kernel_sources xenia-kernel SOURCES)
++list(FILTER _kernel_sources EXCLUDE REGEX "/(friends_ui|disc_swap_ui)\\.")
++set_property(TARGET xenia-kernel PROPERTY SOURCES ${_kernel_sources})
+ target_compile_definitions(xenia-kernel PRIVATE WITH_GZFILEOP)
+ if(XE_TARGET_X86_64)
+   target_compile_definitions(xenia-kernel PRIVATE
+diff --git a/src/xenia/net/CMakeLists.txt b/src/xenia/net/CMakeLists.txt
+index a04c7c2..f26fd07 100644
+--- a/src/xenia/net/CMakeLists.txt
++++ b/src/xenia/net/CMakeLists.txt
+@@ -1,9 +1,13 @@
+ add_library(xenia-net STATIC)
+ xe_platform_sources(xenia-net ${CMAKE_CURRENT_SOURCE_DIR})
+-xe_platform_sources(xenia-net ${CMAKE_CURRENT_SOURCE_DIR}/nostr)
++# Play over the internet is left out
++get_target_property(_net_sources xenia-net SOURCES)
++list(FILTER _net_sources EXCLUDE REGEX
++  "/(internet_transport|live_room|session_listings|session_counts|port_mapper|nat_probe)\\.(cc|h)$")
++set_property(TARGET xenia-net PROPERTY SOURCES ${_net_sources})
+ xe_platform_sources(xenia-net ${CMAKE_CURRENT_SOURCE_DIR}/title_servers)
+ target_link_libraries(xenia-net PUBLIC mbedtls xenia-base
+-  PRIVATE asio juice miniupnpc secp256k1)
++  PRIVATE asio)
+ if(WIN32)
+   target_link_libraries(xenia-net PRIVATE crypt32 iphlpapi)
+ endif()
+diff --git a/src/xenia/patcher/CMakeLists.txt b/src/xenia/patcher/CMakeLists.txt
+index 14ac2c3..35d3ddc 100644
+--- a/src/xenia/patcher/CMakeLists.txt
++++ b/src/xenia/patcher/CMakeLists.txt
+@@ -1,5 +1,8 @@
+ add_library(xenia-patcher STATIC)
+ xe_platform_sources(xenia-patcher ${CMAKE_CURRENT_SOURCE_DIR} RECURSIVE)
++get_target_property(_patcher_sources xenia-patcher SOURCES)
++list(FILTER _patcher_sources EXCLUDE REGEX "/plugin_loader\\.")
++set_property(TARGET xenia-patcher PROPERTY SOURCES ${_patcher_sources})
+ target_link_libraries(xenia-patcher PUBLIC xenia-base)
+ xe_target_defaults(xenia-patcher)
+ 
+diff --git a/src/xenia/ui/CMakeLists.txt b/src/xenia/ui/CMakeLists.txt
+index b92bd93..a176e40 100644
+--- a/src/xenia/ui/CMakeLists.txt
++++ b/src/xenia/ui/CMakeLists.txt
+@@ -7,8 +7,19 @@ file(GLOB _ui_exclude
+   "${CMAKE_CURRENT_SOURCE_DIR}/*_demo.cc"
+   "${CMAKE_CURRENT_SOURCE_DIR}/windowed_app_main_*.cc"
+ )
+-if(CMAKE_SYSTEM_NAME STREQUAL "Android")
++# xenia-pogue has a window of its own, and none of what needs xenia's.
++if(TRUE)
+   file(GLOB _wx_exclude
++    "${CMAKE_CURRENT_SOURCE_DIR}/icon_decode.*"
++    "${CMAKE_CURRENT_SOURCE_DIR}/imgui_audio_dialog.*"
++    "${CMAKE_CURRENT_SOURCE_DIR}/imgui_confirm_dialog.*"
++    "${CMAKE_CURRENT_SOURCE_DIR}/imgui_context_menu.*"
++    "${CMAKE_CURRENT_SOURCE_DIR}/imgui_debug_dialog.*"
++    "${CMAKE_CURRENT_SOURCE_DIR}/imgui_music_dialog.*"
++    "${CMAKE_CURRENT_SOURCE_DIR}/imgui_performance_dialog.*"
++    "${CMAKE_CURRENT_SOURCE_DIR}/imgui_postprocessing_dialog.*"
++    "${CMAKE_CURRENT_SOURCE_DIR}/profile_dialogs.*"
++    "${CMAKE_CURRENT_SOURCE_DIR}/surface_gnulinux.cc"
+     "${CMAKE_CURRENT_SOURCE_DIR}/*_wx.cc"
+     "${CMAKE_CURRENT_SOURCE_DIR}/*_wx.h"
+     "${CMAKE_CURRENT_SOURCE_DIR}/wx_locale.cc"
+@@ -22,20 +33,13 @@ if(_ui_exclude AND _ui_srcs)
+   set_target_properties(xenia-ui PROPERTIES SOURCES "${_ui_srcs}")
+ endif()
+ target_link_libraries(xenia-ui PUBLIC xenia-base)
+-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Android")
+-  # mbedtls: the system update's SHA-256 in system_files_installer_wx.cc.
+-  target_link_libraries(xenia-ui PUBLIC xe-wxWidgets PRIVATE mbedtls)
+-endif()
+ if(WIN32)
+   # winhttp: IPv6 fast fallback in http_download_wx.cc.
+   target_link_libraries(xenia-ui PRIVATE dxgi winhttp)
+ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+   # xcb / X11 / X11-xcb: Vulkan surface creation in window_wx.cc.
+   # fontconfig: imgui_drawer.cc font lookup.
+-  # GTK3: XCB handle extraction in window_wx.cc (gtk_widget_realize, etc.).
+-  # curl: root certificates in http_download_wx.cc.
+-  find_package(CURL REQUIRED)
+-  target_link_libraries(xenia-ui PRIVATE xcb X11 X11-xcb fontconfig ${GTK3_LIBRARIES} CURL::libcurl)
++  target_link_libraries(xenia-ui PRIVATE xcb X11 X11-xcb fontconfig)
+ elseif(APPLE)
+   # xe_platform_sources globs *.cc only; .mm sources need explicit listing.
+   target_sources(xenia-ui PRIVATE
+@@ -53,33 +57,3 @@ xe_embed_binary_assets(xenia-ui
+     "${PROJECT_SOURCE_DIR}/assets/font" font)
+ xe_embed_binary_assets(xenia-ui
+     "${PROJECT_SOURCE_DIR}/assets/icon" app_icon)
+-# The system files installer, a wx file, writes these.
+-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Android")
+-  xe_embed_binary_assets(xenia-ui
+-      "${PROJECT_SOURCE_DIR}/assets/system_font" system_font)
+-endif()
+-
+-# Compile assets/locale/<lang>/xenia.po -> <lang>/xenia.mo at configure
+-# time, then bundle the staging tree into the binary. wx_locale.cc decodes
+-# the bundle and feeds it to wxTranslations via a custom loader, so no
+-# .mo files ship alongside the exe.
+-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Android")
+-  set(_xe_locale_stage "${CMAKE_CURRENT_BINARY_DIR}/locale_staged")
+-  file(GLOB _xe_po_files
+-       "${PROJECT_SOURCE_DIR}/assets/locale/*/xenia.po")
+-  foreach(_xe_po IN LISTS _xe_po_files)
+-    get_filename_component(_xe_po_dir "${_xe_po}" DIRECTORY)
+-    get_filename_component(_xe_lang "${_xe_po_dir}" NAME)
+-    set(_xe_mo "${_xe_locale_stage}/${_xe_lang}/xenia.mo")
+-    file(MAKE_DIRECTORY "${_xe_locale_stage}/${_xe_lang}")
+-    execute_process(
+-      COMMAND ${Python3_EXECUTABLE}
+-              "${PROJECT_SOURCE_DIR}/tools/build/compile_po.py"
+-              "${_xe_po}" "${_xe_mo}"
+-      RESULT_VARIABLE _xe_rc)
+-    if(NOT _xe_rc EQUAL 0)
+-      message(FATAL_ERROR "compile_po.py failed for ${_xe_po}")
+-    endif()
+-  endforeach()
+-  xe_embed_compressed_bundle(xenia-ui "${_xe_locale_stage}" locale)
+-endif()
+diff --git a/third_party/CMakeLists.txt b/third_party/CMakeLists.txt
+index 7652773..c6b3ea5 100644
+--- a/third_party/CMakeLists.txt
++++ b/third_party/CMakeLists.txt
+@@ -103,42 +103,6 @@ target_include_directories(cxxopts INTERFACE cxxopts/include)
+ add_library(tomlplusplus INTERFACE)
+ target_include_directories(tomlplusplus INTERFACE tomlplusplus/include)
+ 
+-# ==============================================================================
+-# discord-rpc
+-# ==============================================================================
+-add_library(discord-rpc STATIC
+-  discord-rpc/src/connection.h
+-  discord-rpc/src/discord_rpc.cpp
+-  discord-rpc/src/msg_queue.h
+-  discord-rpc/src/rpc_connection.cpp
+-  discord-rpc/src/rpc_connection.h
+-  discord-rpc/src/serialization.cpp
+-  discord-rpc/src/serialization.h
+-)
+-if(XE_TARGET_X86_64)
+-  target_compile_definitions(discord-rpc PRIVATE RAPIDJSON_SSE42)
+-elseif(XE_TARGET_ARM64)
+-  target_compile_definitions(discord-rpc PRIVATE RAPIDJSON_NEON)
+-endif()
+-target_include_directories(discord-rpc PUBLIC discord-rpc/include PRIVATE rapidjson/include)
+-if(WIN32)
+-  target_sources(discord-rpc PRIVATE
+-    discord-rpc/src/connection_win.cpp
+-    discord-rpc/src/discord_register_win.cpp
+-  )
+-elseif(APPLE)
+-  target_sources(discord-rpc PRIVATE
+-    discord-rpc/src/connection_unix.cpp
+-    discord-rpc/src/discord_register_osx.m
+-  )
+-  target_link_libraries(discord-rpc PRIVATE "-framework AppKit")
+-elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+-  target_sources(discord-rpc PRIVATE
+-    discord-rpc/src/connection_unix.cpp
+-    discord-rpc/src/discord_register_linux.cpp
+-  )
+-endif()
+-
+ # ==============================================================================
+ # fmt
+ # ==============================================================================
+@@ -829,13 +793,8 @@ endif()
+ # exercised by xenia-apu-sdl / xenia-hid-sdl. Linux builds shared so the
+ # runtime dlopen("libSDL3.so.0") path in system_gnulinux.cc can resolve and so
+ # linuxdeploy can bundle the .so into the AppImage; Windows/macOS build static.
+-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+-  set(SDL_SHARED ON CACHE INTERNAL "")
+-  set(SDL_STATIC OFF CACHE INTERNAL "")
+-else()
+-  set(SDL_SHARED OFF CACHE INTERNAL "")
+-  set(SDL_STATIC ON CACHE INTERNAL "")
+-endif()
++set(SDL_SHARED OFF CACHE INTERNAL "")
++set(SDL_STATIC ON CACHE INTERNAL "")
+ set(SDL_TEST_LIBRARY OFF CACHE INTERNAL "")
+ set(SDL_INSTALL OFF CACHE INTERNAL "")
+ set(SDL_DISABLE_INSTALL ON CACHE INTERNAL "")
+@@ -846,24 +805,12 @@ set(SDL_RENDER OFF CACHE INTERNAL "")
+ set(SDL_SENSOR OFF CACHE INTERNAL "")
+ set(SDL_HIDAPI_LIBUSB OFF CACHE INTERNAL "")
+ 
+-# We never create an SDL window, so the video backends are dead weight.
+-# SDL_VIDEO and SDL_X11 must stay on: system_gnulinux.cc dlopens
+-# SDL_ShowSimpleMessageBox(), which dispatches through the video bootstrap list.
+-set(SDL_WAYLAND OFF CACHE INTERNAL "")
++# xenia-pogue draws in an SDL window with Vulkan, which xenia sets up itself.
+ set(SDL_KMSDRM OFF CACHE INTERNAL "")
+ set(SDL_VULKAN OFF CACHE INTERNAL "")
+ set(SDL_OPENGL OFF CACHE INTERNAL "")
+ set(SDL_OPENGLES OFF CACHE INTERNAL "")
+ 
+-# Of the X11 extensions only Xdbe and Xrandr are reachable from the messagebox
+-# toolkit. The rest guard windowing and input code we never enter.
+-set(SDL_X11_XCURSOR OFF CACHE INTERNAL "")
+-set(SDL_X11_XFIXES OFF CACHE INTERNAL "")
+-set(SDL_X11_XINPUT OFF CACHE INTERNAL "")
+-set(SDL_X11_XSCRNSAVER OFF CACHE INTERNAL "")
+-set(SDL_X11_XSHAPE OFF CACHE INTERNAL "")
+-set(SDL_X11_XSYNC OFF CACHE INTERNAL "")
+-set(SDL_X11_XTEST OFF CACHE INTERNAL "")
+ set(SDL_FRIBIDI OFF CACHE INTERNAL "")
+ set(SDL_LIBTHAI OFF CACHE INTERNAL "")
+ 
+@@ -896,7 +843,7 @@ add_subdirectory(SDL3 EXCLUDE_FROM_ALL)
+ set_property(DIRECTORY PROPERTY COMPILE_OPTIONS "${_xe_save_opts}")
+ # Consistent target name for downstream link calls.
+ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+-  add_library(SDL3 ALIAS SDL3-shared)
++  add_library(SDL3 ALIAS SDL3-static)
+ else()
+   add_library(SDL3 ALIAS SDL3-static)
+ endif()
+@@ -1245,7 +1192,7 @@ ffmpeg_common(libswresample)
+ # ==============================================================================
+ # wxWidgets
+ # ==============================================================================
+-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Android")
++if(FALSE)  # xenia-pogue has a window of its own
+     # Build from vendored source — matches what we ship on Windows/macOS, and
+     # on Linux gives us a known-good 3.3 (system 3.2 has GTK3/Wayland issues).
+     # Strip the directory-level /W0 (or -w) so wxWidgets's own /W3 doesn't

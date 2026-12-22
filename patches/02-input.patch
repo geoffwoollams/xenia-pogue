@@ -1,0 +1,112 @@
+diff --git a/src/xenia/hid/input_system.cc b/src/xenia/hid/input_system.cc
+index 7191635..a4e7077 100644
+--- a/src/xenia/hid/input_system.cc
++++ b/src/xenia/hid/input_system.cc
+@@ -42,6 +42,28 @@ DEFINE_transient_string(
+     "across out-of-process relaunch. Not persisted.",
+     "HID");
+ 
++DEFINE_transient_string(
++    device_players, "",
++    "Which player each device plays as: stable_id=player pairs separated by "
++    "';', players counted from 1. A device not listed is player 1's. Alike "
++    "controllers have #2, #3 and so on after the stable_id from the second.",
++    "HID");
++
++uint32_t DevicePlayerSlot(std::string_view id) {
++  std::string_view list = cvars::device_players;
++  while (!list.empty()) {
++    const std::string_view entry = list.substr(0, list.find(';'));
++    list.remove_prefix(std::min(entry.size() + 1, list.size()));
++    const size_t eq = entry.rfind('=');
++    if (eq != std::string_view::npos && entry.substr(0, eq) == id &&
++        entry.size() == eq + 2) {
++      const uint32_t slot = uint32_t(entry[eq + 1] - '1');
++      return slot < XUserMaxUserCount ? slot : 0;
++    }
++  }
++  return 0;
++}
++
+ InputSystem::InputSystem(xe::ui::Window* window) : window_(window) {
+ #ifdef XE_PLATFORM_WIN32
+   portal_ = std::make_unique<HardwarePortal>();
+@@ -541,9 +563,7 @@ void InputSystem::ReconcileBindings() {
+     detached->display_name = l.info.display_name;
+   }
+ 
+-  // Pass 3: auto-bind devices that opt in, unless the user dismissed them this
+-  // session. A device goes to a slot holding nothing from its own driver, so
+-  // controllers spread across slots and the keyboard joins one.
++  // Pass 3: bind new devices to the player device_players gives them.
+   for (const LiveDevice* l : unbound) {
+     if (!l->info.auto_bind) {
+       continue;
+@@ -551,29 +571,17 @@ void InputSystem::ReconcileBindings() {
+     if (!l->info.stable_id.empty() && dismissed_ids_.count(l->info.stable_id)) {
+       continue;
+     }
+-    auto is_free = [&](uint32_t slot) {
+-      for (const auto& b : slot_bindings_[slot]) {
+-        if (b.driver == l->driver) {
+-          return false;
+-        }
++    // Alike controllers are told apart by the order they were found in.
++    uint32_t alike = 1;
++    for (const auto& other : live) {
++      if (&other != l && other.info.stable_id == l->info.stable_id &&
++          other.info.driver_slot < l->info.driver_slot) {
++        ++alike;
+       }
+-      return true;
+-    };
+-    uint32_t slot = XUserMaxUserCount;
+-    const int8_t preferred = l->info.preferred_slot;
+-    if (preferred >= 0 && preferred < XUserMaxUserCount && is_free(preferred)) {
+-      slot = preferred;
+-    } else {
+-      for (uint32_t s = 0; s < XUserMaxUserCount; ++s) {
+-        if (is_free(s)) {
+-          slot = s;
+-          break;
+-        }
+-      }
+-    }
+-    if (slot == XUserMaxUserCount) {
+-      continue;
+     }
++    const uint32_t slot = DevicePlayerSlot(
++        alike == 1 ? l->info.stable_id
++                   : l->info.stable_id + "#" + std::to_string(alike));
+     // A device that left the slot gives it up, and is placed like a new one if
+     // it returns.
+     auto& bindings = slot_bindings_[slot];
+diff --git a/src/xenia/hid/sdl/sdl_input_driver.cc b/src/xenia/hid/sdl/sdl_input_driver.cc
+index b80b779..402ddcf 100644
+--- a/src/xenia/hid/sdl/sdl_input_driver.cc
++++ b/src/xenia/hid/sdl/sdl_input_driver.cc
+@@ -217,7 +217,10 @@ void SDLInputDriver::SDLEventThread(std::promise<X_STATUS> init_result) {
+   init_result.set_value(X_STATUS_SUCCESS);
+ 
+   while (!sdl_thread_should_exit_.load(std::memory_order_acquire)) {
+-    SDL_PumpEvents();
++    // With a window open, events are the UI thread's to pump.
++    if (!SDL_WasInit(SDL_INIT_VIDEO)) {
++      SDL_PumpEvents();
++    }
+     xe::threading::Sleep(std::chrono::milliseconds(8));
+   }
+ 
+diff --git a/src/xenia/hid/sdl/sdl_input_driver.h b/src/xenia/hid/sdl/sdl_input_driver.h
+index 4d1c6d3..d0fdc3b 100644
+--- a/src/xenia/hid/sdl/sdl_input_driver.h
++++ b/src/xenia/hid/sdl/sdl_input_driver.h
+@@ -22,7 +22,7 @@
+ #include "xenia/hid/input_driver.h"
+ #include "xenia/xbox.h"
+ 
+-#define HID_SDL_USER_COUNT 4
++#define HID_SDL_USER_COUNT 8
+ #define HID_SDL_THUMB_THRES 0x4E00
+ #define HID_SDL_TRIGG_THRES 0x1F
+ #define HID_SDL_REPEAT_DELAY 400

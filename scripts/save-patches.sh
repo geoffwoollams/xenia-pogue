@@ -1,0 +1,16 @@
+#!/bin/bash
+# Write the changes made in build/xenia-edge back to patches/ (scripts/fetch.sh throws them away otherwise).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+save() { # <patch> <path>...
+    git -C build/xenia-edge diff --no-color -- "${@:2}" > "patches/$1"
+}
+save 01-build.patch CMakeLists.txt third_party/CMakeLists.txt src/xenia/CMakeLists.txt 'src/xenia/*/CMakeLists.txt'
+save 02-input.patch 'src/xenia/hid/*.cc' 'src/xenia/hid/*.h'
+save 03-quiet.patch src/xenia/base src/xenia/cpu src/xenia/helper src/xenia/gpu src/xenia/ui/vulkan src/xenia/kernel/xboxkrnl src/xenia/emulator.cc src/xenia/emulator.h
+save 04-chosen-patches.patch 'src/xenia/patcher/*.cc'
+save 05-no-internet.patch 'src/xenia/kernel/xam/*.cc'
+# nothing left out (the icons are fetch.sh's)
+left=$(comm -23 <(git -C build/xenia-edge diff --name-only | grep -v '^assets/icon/' | sort) \
+    <(sed -n 's|^diff --git a/.* b/||p' patches/*.patch | sort))
+[ -z "$left" ] || { echo "in no patch: $left" >&2; exit 1; }

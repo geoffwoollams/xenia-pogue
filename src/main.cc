@@ -1,0 +1,415 @@
+// xenia-pogue: xenia-edge with no interface of its own, for Pogue to run Xbox 360 games with. DESIGN.md says why it is
+// the way it is.
+
+#include <signal.h>
+
+#include <SDL3/SDL.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "games.h"
+#include "third_party/fmt/include/fmt/format.h"
+#include "third_party/rapidjson/include/rapidjson/prettywriter.h"
+#include "third_party/rapidjson/include/rapidjson/stringbuffer.h"
+#include "window.h"
+#include "xenia/apu/sdl/sdl_audio_system.h"
+#include "xenia/base/cvar.h"
+#include "xenia/base/logging.h"
+#include "xenia/base/platform_amd64.h"
+#include "xenia/base/profiling.h"
+#include "xenia/base/threading.h"
+#include "xenia/emulator.h"
+#include "xenia/gpu/command_processor.h"
+#include "xenia/gpu/graphics_system.h"
+#include "xenia/gpu/vulkan/vulkan_graphics_system.h"
+#include "xenia/hid/input_system.h"
+#include "xenia/hid/keyboard/keyboard_hid.h"
+#include "xenia/hid/sdl/sdl_hid.h"
+#include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/xam/profile_manager.h"
+#include "xenia/kernel/xam/xam_module.h"
+#include "xenia/kernel/xam/xam_state.h"
+#include "xenia/ui/graphics_provider.h"
+#include "xenia/ui/imgui_drawer.h"
+#include "xenia/ui/immediate_drawer.h"
+#include "xenia/ui/presenter.h"
+
+namespace fs = std::filesystem;
+
+namespace pogue {
+
+namespace {
+
+constexpr char kUsage[] =
+    "xenia-pogue runs Xbox 360 games for Pogue.\n"
+    "\n"
+    "  xenia-pogue info PATH [--icons FOLDER]   the games at PATH, as JSON\n"
+    "  xenia-pogue patches TITLE_ID HASH        the patches for that build of a game, as JSON\n"
+    "  xenia-pogue controllers                  the controllers plugged in, as JSON\n"
+    "  xenia-pogue launch PATH [OPTION...]      runs a game until it is closed\n"
+    "      --title NAME         the window's title\n"
+    "      --disc PATH          a disc of the game's set, in order; once for each\n"
+    "      --patch NAME         turns a patch on\n"
+    "      --player DEVICE=N    gives a controller's id, or keyboard, to player N; the rest are player 1's\n"
+    "      --windowed           starts in a window rather than fullscreen\n"
+    "      --set NAME=VALUE     one of xenia's own settings\n"
+    "  xenia-pogue version\n";
+
+struct Launch {
+  fs::path path;
+  std::string title;
+  std::vector<fs::path> discs;
+  std::string patches;
+  std::string players;
+  std::vector<std::string> settings;
+  bool windowed = false;
+};
+
+// xenia's settings start from the values Pogue wants, with no settings file; later ones win
+void ApplySettings(const std::vector<std::string>& more) {
+  const fs::path data = DataFolder();
+  std::error_code error;
+  fs::create_directories(data, error);
+  std::vector<std::string> settings = {
+      "xenia-pogue",
+      "--log_file=" + (data / "log.txt").string(),
+      "--log_to_stdout=false",
+      // No looking for other players on the network, and no word of shaders being made
+      "--network_transport=off",
+      "--shader_status_overlay=false",
+      "--user_language=" + std::to_string(int(SystemLanguage())),
+      // Keys near the left hand, the right stick on the arrows
+      "--keybind_a=0x20",
+      "--keybind_b=C",
+      "--keybind_x=R",
+      "--keybind_y=F",
+      "--keybind_left_shoulder=Q",
+      "--keybind_right_shoulder=E",
+      "--keybind_left_trigger=Z",
+      "--keybind_right_trigger=X",
+      "--keybind_left_thumb_up=W",
+      "--keybind_left_thumb_left=A",
+      "--keybind_left_thumb_down=S",
+      "--keybind_left_thumb_right=D",
+      "--keybind_left_thumb=0x10",
+      "--keybind_right_thumb=V",
+      "--keybind_dpad_up=I",
+      "--keybind_dpad_left=J",
+      "--keybind_dpad_down=K",
+      "--keybind_dpad_right=L",
+      "--keybind_start=0x0D 0x1B",
+      "--keybind_back=0x09",
+  };
+  std::map<std::string, std::string> last;
+  for (size_t i = 1; i < settings.size(); ++i) {
+    last[settings[i].substr(0, settings[i].find('='))] = settings[i];
+  }
+  for (const std::string& setting : more) {
+    last["--" + setting.substr(0, setting.find('='))] = "--" + setting;
+  }
+  settings.resize(1);
+  for (auto& [name, setting] : last) {
+    settings.push_back(setting);
+  }
+  std::vector<char*> args;
+  for (std::string& setting : settings) {
+    args.push_back(setting.data());
+  }
+  args.push_back(nullptr);
+  int count = int(settings.size());
+  char** values = args.data();
+  cvar::ParseLaunchArguments(count, values, "", {});
+}
+
+class Game {
+ public:
+  explicit Game(Launch launch) : launch_(std::move(launch)) {}
+
+  int Run() {
+    const std::string name = launch_.title.empty() ? launch_.path.stem().string() : launch_.title;
+    GameWindow::SetApp(name.c_str(), "pogue", launch_.windowed);
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+      PrintError(fmt::format("no window could be opened: {}", SDL_GetError()));
+      return 1;
+    }
+    xe::Profiler::Initialize();
+    xe::Profiler::ThreadEnter("Main");
+    xe::amd64::InitFeatureFlags();
+    context_ = std::make_unique<AppContext>();
+    const fs::path data = DataFolder();
+    emulator_ = std::make_unique<xe::Emulator>("", data, data / "content", data / "cache_host");
+    window_ = xe::ui::Window::Create(*context_, name, 1280, 720);
+    drawer_ = std::make_unique<xe::ui::ImGuiDrawer>(window_.get(), 1);
+    window_->AddListener(&listener_);
+    if (!window_->Open()) {
+      PrintError(fmt::format("no window could be opened: {}", SDL_GetError()));
+      return 1;
+    }
+    std::thread(&Game::Emulate, this).detach();
+    context_->Run();
+    // As xenia does: its threads can't all be stopped, and what games save is already on disk
+    xe::FlushLog();
+    std::quick_exit(0);
+  }
+
+ private:
+  struct Listener final : xe::ui::WindowListener {
+    explicit Listener(Game& game) : game(game) {}
+    void OnClosing(xe::ui::UIEvent& e) override { game.context_->QuitFromUIThread(); }
+    Game& game;
+  };
+
+  void Emulate() {
+    xe::threading::set_name("Emulator");
+    xe::Profiler::ThreadEnter("Emulator");
+    if (XFAILED(emulator_->Setup(
+            window_.get(), drawer_.get(), true, xe::apu::sdl::SDLAudioSystem::Create,
+            [] { return std::make_unique<xe::gpu::vulkan::VulkanGraphicsSystem>(); }, CreateInput))) {
+      xe::FatalError("the game's memory could not be set up");
+    }
+    emulator_->MountStandardDrives();
+    SignIn();
+
+    emulator_->on_launch.AddListener([this](uint32_t, std::string_view title) {
+      context_->CallInUIThread([this, title = std::string(title)] {
+        ConnectWindow();
+        if (launch_.title.empty() && !title.empty()) {
+          window_->SetTitle(title);
+        }
+      });
+    });
+    // A game that starts another part of itself has everything set up again
+    emulator_->on_title_closing.AddListener(
+        [this] { context_->CallInUIThreadSynchronous([this] { drawer_->ClearDialogs(); }); });
+    emulator_->on_before_shutdown.AddListener([this] {
+      context_->CallInUIThreadSynchronous([this] {
+        drawer_->ClearNotifications();
+        DisconnectWindow();
+      });
+    });
+    const auto quit = [this] {
+      context_->RequestDeferredQuit();
+      return true;
+    };
+    emulator_->set_on_exit_to_dashboard(quit);
+    emulator_->set_on_power_off(quit);
+    emulator_->set_disc_provider([this](uint32_t) {
+      std::vector<xe::Emulator::TitleDisc> discs;
+      for (const fs::path& disc : launch_.discs) {
+        discs.push_back({fmt::format("Disc {}", discs.size() + 1), disc});
+      }
+      return discs;
+    });
+
+    if (auto xam = emulator_->kernel_state()->GetKernelModule<xe::kernel::xam::XamModule>("xam.xex")) {
+      xam->loader_data().host_path = launch_.path.string();
+    }
+    if (XFAILED(emulator_->SetupSubsystems())) {
+      xe::FatalError("the graphics card or the sound could not be used");
+    }
+    context_->CallInUIThreadSynchronous([this] { ConnectWindow(); });
+    if (XFAILED(emulator_->LaunchPath(launch_.path))) {
+      xe::FatalError("the game could not be started");
+    }
+    emulator_->WaitUntilExit();
+    context_->RequestDeferredQuit();
+  }
+
+  static std::vector<std::unique_ptr<xe::hid::InputDriver>> CreateInput(xe::ui::Window* window) {
+    std::vector<std::unique_ptr<xe::hid::InputDriver>> drivers;
+    for (auto create : {xe::hid::sdl::Create, xe::hid::keyboard::Create}) {
+      auto driver = create(window, 0);
+      if (driver && XSUCCEEDED(driver->Setup())) {
+        drivers.push_back(std::move(driver));
+      }
+    }
+    return drivers;
+  }
+
+  // Games keep saves by profile, so everyone given a controller has one, made the first time they play
+  void SignIn() {
+    auto* profiles = emulator_->kernel_state()->xam_state()->profile_manager();
+    for (uint8_t slot = 0; slot < 4; ++slot) {
+      if (slot && launch_.players.find(fmt::format("={}", slot + 1)) == std::string::npos) {
+        continue;
+      }
+      const std::string name = fmt::format("Player {}", slot + 1);
+      const auto find = [&]() -> uint64_t {
+        for (const auto& [xuid, account] : *profiles->GetAccounts()) {
+          if (account.GetGamertagString() == name) {
+            return xuid;
+          }
+        }
+        return 0;
+      };
+      uint64_t xuid = find();
+      if (!xuid && profiles->CreateProfile(name, false)) {
+        xuid = find();
+      }
+      if (xuid) {
+        profiles->Login(xuid, slot, false);
+      }
+    }
+  }
+
+  void ConnectWindow() {
+    auto* graphics = emulator_->graphics_system();
+    xe::ui::Presenter* presenter = graphics ? graphics->presenter() : nullptr;
+    if (!presenter || presenter == presenter_) {
+      return;
+    }
+    DisconnectWindow();
+    xe::ui::Presenter::GuestOutputPaintConfig paint;
+    paint.SetAllowOverscanCutoff(true);
+    paint.SetEffect(xe::ui::Presenter::GuestOutputPaintConfig::Effect::kFsr);
+    presenter->SetGuestOutputPaintConfigFromUIThread(paint);
+    window_->SetPresenter(presenter);
+    presenter_ = presenter;
+    immediate_ = graphics->provider()->CreateImmediateDrawer();
+    if (immediate_) {
+      immediate_->SetPresenter(presenter);
+      drawer_->SetPresenterAndImmediateDrawer(presenter, immediate_.get());
+    }
+  }
+
+  void DisconnectWindow() {
+    drawer_->SetPresenterAndImmediateDrawer(nullptr, nullptr);
+    immediate_.reset();
+    window_->SetPresenter(nullptr);
+    presenter_ = nullptr;
+  }
+
+  Launch launch_;
+  Listener listener_{*this};
+  std::unique_ptr<AppContext> context_;
+  std::unique_ptr<xe::Emulator> emulator_;
+  std::unique_ptr<xe::ui::Window> window_;
+  std::unique_ptr<xe::ui::ImGuiDrawer> drawer_;
+  std::unique_ptr<xe::ui::ImmediateDrawer> immediate_;
+  xe::ui::Presenter* presenter_ = nullptr;
+};
+
+int PrintControllers() {
+  auto driver = xe::hid::sdl::Create(nullptr, 0);
+  if (!driver || XFAILED(driver->Setup())) {
+    PrintError("the controllers could not be read");
+    return 1;
+  }
+  // The driver finds them on a thread of its own
+  SDL_Delay(300);
+  rapidjson::StringBuffer out;
+  rapidjson::PrettyWriter<rapidjson::StringBuffer> json(out);
+  json.StartArray();
+  std::map<std::string, int> alike;
+  for (const auto& device : driver->EnumerateDevices()) {
+    std::string id = device.stable_id;
+    // As patches/02-input.patch counts them
+    if (const int count = ++alike[device.stable_id]; count > 1) {
+      id += "#" + std::to_string(count);
+    }
+    json.StartObject();
+    json.Key("id");
+    json.String(id.c_str());
+    json.Key("name");
+    json.String(device.display_name.c_str());
+    json.EndObject();
+  }
+  json.EndArray();
+  std::cout << out.GetString() << std::endl;
+  std::quick_exit(0);
+}
+
+int Main(std::vector<std::string> args) {
+  const auto usage = [] {
+    std::fputs(kUsage, stderr);
+    return 2;
+  };
+  if (args.empty()) {
+    return usage();
+  }
+  const std::string command = args[0];
+  if (command == "version") {
+    std::puts(XENIA_POGUE_VERSION);
+    return 0;
+  }
+  Launch launch;
+  fs::path icons;
+  std::vector<std::string> rest;
+  for (size_t i = 1; i < args.size(); ++i) {
+    const std::string& arg = args[i];
+    if (arg == "--windowed") {
+      launch.windowed = true;
+      continue;
+    }
+    if (!arg.starts_with("--")) {
+      rest.push_back(arg);
+      continue;
+    }
+    if (++i == args.size()) {
+      return usage();
+    }
+    const std::string& value = args[i];
+    if (arg == "--title") {
+      launch.title = value;
+    } else if (arg == "--disc") {
+      launch.discs.push_back(value);
+    } else if (arg == "--patch") {
+      launch.patches += value + "\x1F";
+    } else if (arg == "--player") {
+      launch.players += value + ";";
+    } else if (arg == "--set") {
+      launch.settings.push_back(value);
+    } else if (arg == "--icons") {
+      icons = value;
+    } else {
+      return usage();
+    }
+  }
+  if (!launch.players.empty()) {
+    launch.settings.push_back("device_players=" + launch.players);
+  }
+  if (!launch.patches.empty()) {
+    launch.settings.push_back("enabled_patches=" + launch.patches);
+  }
+  ApplySettings(launch.settings);
+
+  if (command == "info" && rest.size() == 1) {
+    return PrintGames(rest[0], icons);
+  }
+  if (command == "patches" && rest.size() == 2) {
+    return PrintPatches(uint32_t(std::strtoul(rest[0].c_str(), nullptr, 16)), std::strtoull(rest[1].c_str(), nullptr, 16));
+  }
+  if (command == "controllers" && rest.empty()) {
+    return PrintControllers();
+  }
+  if (command == "launch" && rest.size() == 1) {
+    std::error_code error;
+    launch.path = fs::absolute(rest[0], error);
+    if (!fs::exists(launch.path, error)) {
+      PrintError("the game's files are missing");
+      return 1;
+    }
+    xe::InitializeLogging("xenia-pogue");
+    return Game(std::move(launch)).Run();
+  }
+  return usage();
+}
+
+}  // namespace
+
+}  // namespace pogue
+
+int main(int argc, char** argv) {
+  signal(SIGPIPE, SIG_IGN);
+  const int result = pogue::Main({argv + 1, argv + argc});
+  std::fflush(stdout);
+  std::quick_exit(result);
+}

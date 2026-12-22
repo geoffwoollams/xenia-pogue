@@ -1,0 +1,2 @@
+# The xenia-edge commit xenia-pogue is built from (scripts/fetch.sh)
+https://github.com/has207/xenia-edge.git e5158a608867d11e7004cf75ef1e1ab80f8c6349

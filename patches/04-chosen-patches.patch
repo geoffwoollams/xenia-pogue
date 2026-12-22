@@ -1,0 +1,39 @@
+diff --git a/src/xenia/patcher/patcher.cc b/src/xenia/patcher/patcher.cc
+index 8e7f662..fda1668 100644
+--- a/src/xenia/patcher/patcher.cc
++++ b/src/xenia/patcher/patcher.cc
+@@ -8,12 +8,25 @@
+  */
+ #include <cstring>
+ 
++#include "xenia/base/cvar.h"
+ #include "xenia/base/logging.h"
+ #include "xenia/patcher/patcher.h"
+ 
++DEFINE_transient_string(enabled_patches, "",
++                        "Names of the patches to apply, each with the control "
++                        "character 0x1F after it, as well as those their files "
++                        "turn on.",
++                        "General");
++
+ namespace xe {
+ namespace patcher {
+ 
++static bool IsChosen(const std::string& patch_name) {
++  return !patch_name.empty() &&
++         ("\x1F" + cvars::enabled_patches).find("\x1F" + patch_name + "\x1F") !=
++             std::string::npos;
++}
++
+ Patcher::Patcher(std::filesystem::path patches_dir) {
+   is_any_patch_applied_ = false;
+   patch_db_ = new PatchDB(std::move(patches_dir));
+@@ -25,7 +38,7 @@ void Patcher::ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
+ 
+   for (const PatchFileEntry& patchFile : title_patches) {
+     for (const PatchInfoEntry& patchEntry : patchFile.patch_info) {
+-      if (!patchEntry.is_enabled) {
++      if (!patchEntry.is_enabled && !IsChosen(patchEntry.patch_name)) {
+         continue;
+       }
+       XELOGE("Patcher: Applying patch for: {}({:08X}) - {}",
