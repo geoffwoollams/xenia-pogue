@@ -6,7 +6,7 @@ Runs Xbox 360 games for [Pogue](https://github.com/geoffwoollams/pogue). It is
 [xenia-edge](https://github.com/has207/xenia-edge) without its interface: no menus, launcher or settings window. The game
 opens in a window of its own, with its own name, and the program ends when the game does.
 
-It is one program of about 26 MB for 64-bit Linux (glibc 2.35 or later), and needs a graphics card with Vulkan.
+It is one program of about 25 MB (7 MB to download) for 64-bit Linux (glibc 2.35 or later), and needs a graphics card with Vulkan.
 
 ## Using it
 
