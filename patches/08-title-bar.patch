@@ -1,5 +1,5 @@
 diff --git a/src/xenia/ui/presenter.cc b/src/xenia/ui/presenter.cc
-index f9419a3..d60a681 100644
+index f9419a36d6..d60a6813d8 100644
 --- a/src/xenia/ui/presenter.cc
 +++ b/src/xenia/ui/presenter.cc
 @@ -549,6 +549,10 @@ void Presenter::SetGuestOutputPaintConfigFromUIThread(
@@ -94,7 +94,7 @@ index f9419a3..d60a681 100644
      std::lock_guard<std::mutex> lock(guest_output_paint_area_mutex_);
      guest_output_paint_area_ = {
 diff --git a/src/xenia/ui/presenter.h b/src/xenia/ui/presenter.h
-index 5e16c27..0afad07 100644
+index 5e16c27777..0afad07cee 100644
 --- a/src/xenia/ui/presenter.h
 +++ b/src/xenia/ui/presenter.h
 @@ -235,6 +235,10 @@ class Presenter {

@@ -1,5 +1,5 @@
 diff --git a/src/xenia/base/cvar.cc b/src/xenia/base/cvar.cc
-index 9b09448..9f88193 100644
+index 9b09448ad0..9f88193bd7 100644
 --- a/src/xenia/base/cvar.cc
 +++ b/src/xenia/base/cvar.cc
 @@ -49,6 +49,10 @@ static std::string LaunchOptionsHelp(bool all) {
@@ -14,7 +14,7 @@ index 9b09448..9f88193 100644
      std::cout << text << std::endl;
      xe::EndConsoleOutput();
 diff --git a/src/xenia/base/logging.cc b/src/xenia/base/logging.cc
-index 604d41c..a048cf3 100644
+index 604d41c973..a048cf3248 100644
 --- a/src/xenia/base/logging.cc
 +++ b/src/xenia/base/logging.cc
 @@ -571,6 +571,9 @@ void InitializeLogging(const std::string_view app_name) {
@@ -39,7 +39,7 @@ index 604d41c..a048cf3 100644
    ShutdownLogging();
  
 diff --git a/src/xenia/base/system_gnulinux.cc b/src/xenia/base/system_gnulinux.cc
-index e0a6630..02a800f 100644
+index e0a6630214..02a800f6d7 100644
 --- a/src/xenia/base/system_gnulinux.cc
 +++ b/src/xenia/base/system_gnulinux.cc
 @@ -11,7 +11,9 @@
@@ -111,7 +111,7 @@ index e0a6630..02a800f 100644
  
  bool SetProcessPriorityClass(const uint32_t priority_class) { return true; }
 diff --git a/src/xenia/cpu/xex_module.cc b/src/xenia/cpu/xex_module.cc
-index 9ac0b45..c620ad8 100644
+index 9ac0b45990..c620ad8578 100644
 --- a/src/xenia/cpu/xex_module.cc
 +++ b/src/xenia/cpu/xex_module.cc
 @@ -53,8 +53,6 @@ DEFINE_bool(
@@ -135,7 +135,7 @@ index 9ac0b45..c620ad8 100644
    // Setup memory protection.
    for (uint32_t i = 0, page = 0; i < sec_header->page_descriptor_count; i++) {
 diff --git a/src/xenia/emulator.cc b/src/xenia/emulator.cc
-index 6cfca1e..e4d730c 100644
+index 6cfca1e622..e4d730cc9c 100644
 --- a/src/xenia/emulator.cc
 +++ b/src/xenia/emulator.cc
 @@ -50,7 +50,6 @@
@@ -377,7 +377,7 @@ index 6cfca1e..e4d730c 100644
  }
  
 diff --git a/src/xenia/emulator.h b/src/xenia/emulator.h
-index 71d8d06..1cfcfc0 100644
+index 71d8d06095..1cfcfc00ac 100644
 --- a/src/xenia/emulator.h
 +++ b/src/xenia/emulator.h
 @@ -32,7 +32,6 @@
@@ -422,7 +422,7 @@ index 71d8d06..1cfcfc0 100644
    uint8_t current_disc_number_ = 0;
    std::unique_ptr<kernel::util::GameInfoDatabase> game_info_database_;
 diff --git a/src/xenia/gpu/vulkan/vulkan_graphics_system.cc b/src/xenia/gpu/vulkan/vulkan_graphics_system.cc
-index 6a100dc..ade7c73 100644
+index 6a100dce0f..ade7c73294 100644
 --- a/src/xenia/gpu/vulkan/vulkan_graphics_system.cc
 +++ b/src/xenia/gpu/vulkan/vulkan_graphics_system.cc
 @@ -31,14 +31,7 @@ X_STATUS VulkanGraphicsSystem::Setup(cpu::Processor* processor,
@@ -442,7 +442,7 @@ index 6a100dc..ade7c73 100644
    return GraphicsSystem::Setup(processor, kernel_state, app_context,
                                 with_presentation);
 diff --git a/src/xenia/helper/sdl/sdl_helper.cc b/src/xenia/helper/sdl/sdl_helper.cc
-index b31f472..ba4d770 100644
+index b31f4725d7..ba4d770fa8 100644
 --- a/src/xenia/helper/sdl/sdl_helper.cc
 +++ b/src/xenia/helper/sdl/sdl_helper.cc
 @@ -60,7 +60,7 @@ bool SDLHelper::SetHints() {
@@ -455,7 +455,7 @@ index b31f472..ba4d770 100644
    // On Windows, SDL's joystick subsystem creates a hidden device-notification
    // window (WM_DEVICECHANGE + raw-input dispatch) on whichever thread inits
 diff --git a/src/xenia/kernel/xboxkrnl/xboxkrnl_modules.cc b/src/xenia/kernel/xboxkrnl/xboxkrnl_modules.cc
-index 1abd992..a71dd27 100644
+index 1abd9926f6..a71dd2738f 100644
 --- a/src/xenia/kernel/xboxkrnl/xboxkrnl_modules.cc
 +++ b/src/xenia/kernel/xboxkrnl/xboxkrnl_modules.cc
 @@ -191,7 +191,7 @@ static uint32_t LoadImageReference(
@@ -468,7 +468,7 @@ index 1abd992..a71dd27 100644
      }
      kernel_state()->FinishLoadingUserModule(user_module);
 diff --git a/src/xenia/ui/vulkan/vulkan_instance.cc b/src/xenia/ui/vulkan/vulkan_instance.cc
-index f62272e..aaae3d5 100644
+index f62272e925..aaae3d5806 100644
 --- a/src/xenia/ui/vulkan/vulkan_instance.cc
 +++ b/src/xenia/ui/vulkan/vulkan_instance.cc
 @@ -387,7 +387,7 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(
@@ -481,7 +481,7 @@ index f62272e..aaae3d5 100644
    application_info.pEngineName = nullptr;
    application_info.engineVersion = 0;
 diff --git a/src/xenia/ui/vulkan/vulkan_provider.cc b/src/xenia/ui/vulkan/vulkan_provider.cc
-index 6b47ccc..a590387 100644
+index 6b47ccce03..a5903876b9 100644
 --- a/src/xenia/ui/vulkan/vulkan_provider.cc
 +++ b/src/xenia/ui/vulkan/vulkan_provider.cc
 @@ -9,6 +9,7 @@

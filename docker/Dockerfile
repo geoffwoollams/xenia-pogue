@@ -20,3 +20,9 @@ ARG RUST=1.97.1
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
 ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang-21
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain $RUST && chmod -R a+rX /opt
+
+# slang's compiler, for xenia-edge's shaders: a program that is only run here
+RUN curl -fsSL -o /tmp/slang.tar.gz https://github.com/shader-slang/slang/releases/download/v2026.8/slang-2026.8-linux-x86_64.tar.gz \
+ && echo "b23af8f2569e7961ca143c6ecd9abf6d7ac14a9bda739a1c6281694f774fa3eb  /tmp/slang.tar.gz" | sha256sum -c --quiet \
+ && mkdir /opt/slang && tar -C /opt/slang -xf /tmp/slang.tar.gz && rm /tmp/slang.tar.gz && chmod -R a+rX /opt/slang
+ENV SLANGC_PATH=/opt/slang/bin/slangc

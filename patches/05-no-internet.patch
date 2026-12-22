@@ -1,5 +1,5 @@
 diff --git a/src/xenia/kernel/xam/xam_content.cc b/src/xenia/kernel/xam/xam_content.cc
-index 59d5bc0..e209d51 100644
+index 59d5bc0f9b..e209d513d7 100644
 --- a/src/xenia/kernel/xam/xam_content.cc
 +++ b/src/xenia/kernel/xam/xam_content.cc
 @@ -914,16 +914,13 @@ dword_result_t XamSwapDisc_entry(
@@ -21,7 +21,7 @@ index 59d5bc0..e209d51 100644
             xe::strip_pii(xe::path_to_utf8(new_disc_path)));
  
 diff --git a/src/xenia/kernel/xam/xam_net.cc b/src/xenia/kernel/xam/xam_net.cc
-index 9473437..823df7f 100644
+index 9473437c2c..823df7f6ee 100644
 --- a/src/xenia/kernel/xam/xam_net.cc
 +++ b/src/xenia/kernel/xam/xam_net.cc
 @@ -958,7 +958,7 @@ dword_result_t NetDll_XNetDnsLookup_entry(dword_t caller, lpstring_t host,
@@ -34,7 +34,7 @@ index 9473437..823df7f 100644
        // A lookup blocks for as long as the resolver takes.
        kernel_state()->RunBlockingIo(
 diff --git a/src/xenia/kernel/xam/xam_ui.cc b/src/xenia/kernel/xam/xam_ui.cc
-index 3e8c6be..e30c4c4 100644
+index 3e8c6beef9..e30c4c4e5e 100644
 --- a/src/xenia/kernel/xam/xam_ui.cc
 +++ b/src/xenia/kernel/xam/xam_ui.cc
 @@ -20,11 +20,11 @@
@@ -165,7 +165,7 @@ index 3e8c6be..e30c4c4 100644
  DECLARE_XAM_EXPORT1(XamShowGameInviteUI, kUserProfiles, kImplemented);
  
 diff --git a/src/xenia/kernel/xam/xam_xnet.cc b/src/xenia/kernel/xam/xam_xnet.cc
-index dea185f..9836144 100644
+index dea185f0f4..98361446de 100644
 --- a/src/xenia/kernel/xam/xam_xnet.cc
 +++ b/src/xenia/kernel/xam/xam_xnet.cc
 @@ -40,8 +40,6 @@
@@ -318,7 +318,7 @@ index dea185f..9836144 100644
      if (!server) {
        XELOGW("Title servers: {} has no IPv4 address", host);
 diff --git a/src/xenia/kernel/xsocket.cc b/src/xenia/kernel/xsocket.cc
-index 1b30240..74f5c08 100644
+index 1b30240863..74f5c084ea 100644
 --- a/src/xenia/kernel/xsocket.cc
 +++ b/src/xenia/kernel/xsocket.cc
 @@ -1098,6 +1098,11 @@ void XSocket::RunCooperatively(asio::error_code& ec, RetryMode mode,

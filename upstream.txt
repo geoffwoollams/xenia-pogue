@@ -1,4 +1,218 @@
-# The xenia-edge commit xenia-pogue is built from, and pogue-overlay (scripts/fetch.sh). "folder" in place of a commit takes
-# that folder as it is, relative to this one: pogue-overlay isn't published yet.
-https://github.com/has207/xenia-edge.git e5158a608867d11e7004cf75ef1e1ab80f8c6349
-../pogue-overlay folder
+# Whose source is in upstream/, which is built from as it is, with patches/ over a copy of xenia-edge's: a name, where from,
+# and the commit. Under each is what was left out of it, in .gitignore's way of writing: what isn't built, and what nobody
+# may pass on. .git* is left out of all of them, as those files would steer this repository's git.
+# scripts/update-source.sh writes the folder from this file, and the commits here.
+xenia-edge https://github.com/has207/xenia-edge.git e5158a608867d11e7004cf75ef1e1ab80f8c6349
+    # Microsoft's, or like it: the dashboard's patch, which holds a script of theirs, and fonts that stand in for the console's
+    /assets/patches/
+    /assets/system_font/
+    # (src/pe_image.h is ours in its place)
+    /src/xenia/base/pe_image.h
+    # its logo, in place of which is ours, and pictures and lists for its own interface
+    /assets/icon/
+    /assets/icons/
+    /assets/discord/
+    /assets/game-compatibility/
+    /assets/locale/
+    /assets/title_updates/
+    /assets/xdb/
+    /assets/*.desktop
+    /src/xenia/app/
+    /src/xenia/ui/*_wx.*
+    !/src/xenia/ui/redist_installer_wx.h
+    # not built: tests, tools, playing over the internet, ARM and other systems
+    /android/
+    /docs/
+    /web/
+    /tools/*
+    !/tools/build/
+    /tools/build/src/
+    testing/
+    /src/xenia/tools/
+    /src/xenia/apu/xaudio2/
+    /src/xenia/cpu/backend/a64/
+    /src/xenia/gpu/d3d12/
+    /src/xenia/gpu/metal/
+    /src/xenia/net/nostr/
+    /src/xenia/ui/d3d12/
+    /src/xenia/ui/metal/
+    /third_party/binutils/
+    /third_party/clang-format/
+xenia-edge/third_party/SDL3 https://github.com/libsdl-org/SDL.git d9d5536704d585616d4db3c8ba3c4ff6fc2757e1
+    /*.md
+    !/README.md
+    !/CREDITS.md
+    /VisualC/
+    /VisualC-GDK/
+    /Xcode/
+    /android-project/
+    /build-scripts/
+    /docs/
+    /examples/
+    /test/
+    /src/hidapi/documentation/
+    /src/hidapi/testgui/
+xenia-edge/third_party/FFmpeg https://github.com/has207/FFmpeg.git dfc5a3993b405f3a8b382756828cdfae06380c8b
+    /doc/
+    /fftools/
+    /libavdevice/
+    /libavfilter/
+    /libswscale/
+    /presets/
+    /tests/
+    /tools/
+xenia-edge/third_party/FidelityFX-CAS https://github.com/GPUOpen-Effects/FidelityFX-CAS.git 9fabcc9a2c45f958aff55ddfda337e74ef894b7f
+    /sample/
+xenia-edge/third_party/FidelityFX-FSR https://github.com/GPUOpen-Effects/FidelityFX-FSR.git a21ffb8f6c13233ba336352bdff293894c706575
+    /docs/
+    /sample/
+    /screenshot.png
+xenia-edge/third_party/SPIRV-Headers https://github.com/KhronosGroup/SPIRV-Headers.git 01e0577914a75a2569c846778c2f93aa8e6feddd
+    /tests/
+    /tools/
+xenia-edge/third_party/SPIRV-Tools https://github.com/KhronosGroup/SPIRV-Tools.git 7f2d9ee926f98fc77a3ed1e1e0f113b8c9c49458
+    /android_test/
+    /docs/
+    /examples/**/*.c*
+    /kokoro/
+    /test/*
+    !/test/CMakeLists.txt
+xenia-edge/third_party/Vulkan-Headers https://github.com/KhronosGroup/Vulkan-Headers.git 8864cdc896bbc2a9b6eb36b3218fc9ef57908d77
+    /registry/
+    /tests/
+xenia-edge/third_party/VulkanMemoryAllocator https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git 1d8f600fd424278486eade7ed3e877c99f0846b1
+    /bin/
+    /docs/
+    /media/
+    /src/
+    /tools/
+xenia-edge/third_party/asio https://github.com/chriskohlhoff/asio.git 55684d42ac00021b4c31ba8571aca414c863ead5
+    /src/
+    /asio/
+    /*.manifest
+xenia-edge/third_party/boost_context/context https://github.com/boostorg/context.git d2142b69252150dafb5f6569b7eb9a42312a92a3
+    /doc/
+    /example/
+    /performance/
+    /test/
+xenia-edge/third_party/capstone https://github.com/capstone-engine/capstone.git 66b08439abd988e87b4542389b4937ce13bd0063
+    # (the other processors' module headers are included whatever is built)
+    /arch/*/*
+    !/arch/X86/*
+    !/arch/*/*Module.h
+    /bindings/
+    /contrib/
+    /cstool/
+    /docs/
+    /packages/
+    /suite/
+    /tests/
+    /windows/
+    /windowsce/
+    /xcode/
+xenia-edge/third_party/cxxopts https://github.com/jarro2783/cxxopts.git f029892dab60526184ee42ae63a7f6d19a6b0e49
+    /packaging/
+    /src/
+    /test/
+xenia-edge/third_party/date https://github.com/HowardHinnant/date.git f94b8f36c6180be0021876c4a397a054fe50c6f2
+    /ci/
+    /test/
+xenia-edge/third_party/disruptorplus https://github.com/xenia-canary/disruptorplus.git bf9c70c0cc92b6435f7edec75e12751ea37e5c2f
+    /benchmark/
+    /test/
+xenia-edge/third_party/fmt https://github.com/fmtlib/fmt.git 407c905e45ad75fc29bf0f9bb7c5c2fd3475976f
+    /doc/
+    /support/
+    /test/
+xenia-edge/third_party/glslang https://github.com/KhronosGroup/glslang.git a57276bf558f5cf94d3a9854ebdf5a2236849a5a
+    /Test/
+    /gtests/
+    /kokoro/
+    /ndk_test/
+xenia-edge/third_party/imgui https://github.com/ocornut/imgui.git c1aaac65e896a45f81f47a4d68f9959e0f86c859
+    /backends/
+    /docs/
+    /examples/
+    /misc/
+xenia-edge/third_party/mbedtls https://github.com/Mbed-TLS/mbedtls.git 068ff080b369adfac81509f9b57b2afabaf82dc5
+    /ChangeLog*
+    /docs/
+    /doxygen/
+    /programs/
+    /scripts/
+    /tests/
+    /visualc/
+xenia-edge/third_party/miniaudio https://github.com/mackron/miniaudio.git 9634bedb5b5a2ca38c1ee7108a9358a4e233f14d
+    /camal/
+    /data/
+    /examples/
+    /external/
+    /extras/
+    /research/
+    /resources/
+    /tests/
+    /tools/
+    /website/
+xenia-edge/third_party/pugixml https://github.com/zeux/pugixml.git b2b466403084667c90a0f0cc4e960405cfc8117a
+    /docs/
+    /scripts/
+    /tests/
+xenia-edge/third_party/rapidjson https://github.com/Tencent/rapidjson.git 7c73dd7de7c4f14379b781418c6e947ad464c818
+    # (bin/jsonchecker has a licence of its own that isn't a free one)
+    /bin/
+    /contrib/
+    /doc/
+    /docker/
+    /example/
+    /test/
+    /thirdparty/
+xenia-edge/third_party/snappy https://github.com/google/snappy.git 6af9287fbdb913f0794d0148c6aa43b58e63c8e3
+    /docs/
+    /testdata/
+    /third_party/
+xenia-edge/third_party/tomlplusplus https://github.com/marzer/tomlplusplus.git 708fff700f36ab3c2ab107b984ec9f3b8be5f055
+    /docs/
+    /examples/
+    /fuzzing/
+    /tests/
+    /toml-test/
+    /tools/
+    /vendor/
+xenia-edge/third_party/utfcpp https://github.com/nemtrif/utfcpp.git 65701fe00700577f9f4e9b96d682bd7cfcc0b76e
+    /extern/
+    /tests/
+xenia-edge/third_party/xbyak https://github.com/herumi/xbyak.git 9d8ff37306f39c6a71cf998078cbe880ce5dc224
+    /doc/
+    /gen/
+    /sample/
+    /test/
+xenia-edge/third_party/xxhash https://github.com/Cyan4973/xxHash.git e626a72bc2321cd320e953a0ccf1584cad60f363
+    /cli/
+    /doc/
+    /fuzz/
+    /tests/
+xenia-edge/third_party/zarchive https://github.com/exzap/ZArchive.git b467f7aa342895e66a1a003377ed63b3c1be3de3
+xenia-edge/third_party/zlib-ng https://github.com/zlib-ng/zlib-ng.git 860e4cff7917d93f54f5d7f0bc1d0e8b1a3cb988
+    /doc/
+    /test/
+xenia-edge/third_party/zstd https://github.com/facebook/zstd.git 20707e3718ee14250fb8a44b3bf023ea36bd88df
+    /build/
+    /contrib/
+    /doc/
+    /examples/
+    /programs/
+    /tests/
+    /zlibWrapper/
+SDL_GameControllerDB https://github.com/mdqinc/SDL_GameControllerDB.git 3fcd764d7663159540146fc2840e044938581c1e
+    /*
+    !/gamecontrollerdb.txt
+    !/LICENSE
+# It has no commits yet, so it is a copy of a folder beside this one, told by a checksum of its files. Once it has, put its
+# address and commit here.
+pogue-overlay ../pogue-overlay sha256:3c9eaab9c8b9f9f599187a1ae37120c975df8c9702f2351c5c2d472ae2243e35
+    /build/
+    /core/target/
+    /dist/
+    __pycache__/
+# The crates pogue-overlay's core/Cargo.lock names, as cargo vendor writes them. Each has its licence with it
+crates https://crates.io pogue-overlay/core/Cargo.lock

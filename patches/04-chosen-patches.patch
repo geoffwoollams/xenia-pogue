@@ -1,5 +1,5 @@
 diff --git a/src/xenia/patcher/patcher.cc b/src/xenia/patcher/patcher.cc
-index 8e7f662..fda1668 100644
+index 8e7f66220c..fda166854b 100644
 --- a/src/xenia/patcher/patcher.cc
 +++ b/src/xenia/patcher/patcher.cc
 @@ -8,12 +8,25 @@

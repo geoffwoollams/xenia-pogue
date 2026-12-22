@@ -60,6 +60,7 @@ says where.
 
 A release has the licences of the
 libraries in it in `THIRD-PARTY`, and the source of those under the LGPL (FFmpeg, mspack and pogue-overlay) beside it.
+[`upstream/`](upstream.txt) has the source of xenia-edge and the libraries, each with its own licence.
 
 The game patches have no licence, so they are neither in this repository nor in its releases. xenia-edge's patch for the
 console's dashboard is left out too, since it holds a script of Microsoft's.

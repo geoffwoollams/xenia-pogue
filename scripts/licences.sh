@@ -1,10 +1,10 @@
 #!/bin/bash
 # Print the licences of everything linked into xenia-pogue or built into it: a release's THIRD-PARTY.
-# usage: scripts/licences.sh <tag>    after scripts/fetch.sh and scripts/build.sh
+# usage: scripts/licences.sh <tag>    after scripts/build.sh
 # Fails if one is missing. Adding a library: its folder in third_party and its licence's file go in the list.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-tp=build/xenia-edge/third_party
+tp=upstream/xenia-edge/third_party
 show() { printf '\n======== %s\n\n' "$1"; cat; }
 
 echo "What is in xenia-pogue besides its own code (COPYING, NOTICE) and xenia-edge's (LICENSE), and the licences it comes under.
@@ -52,15 +52,15 @@ zlib-ng LICENSE.md
 zstd LICENSE
 LIST
 sed -n '/^\/\*\*\*/,/\*\*\*\/$/p' $tp/renderdoc/renderdoc_app.h | show "renderdoc: renderdoc_app.h"
-for f in NOTICE COPYING.LIB THIRD-PARTY.md core/fonts/OFL.txt; do show "pogue-overlay: ${f##*/}" < build/pogue-overlay/$f; done
-for f in build/xenia-edge/assets/font/*-OFL.txt; do show "font: ${f##*/}" < "$f"; done
-curl -fsSL https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/3fcd764d7663159540146fc2840e044938581c1e/LICENSE | show "SDL_GameControllerDB: LICENSE"
-docker run --rm xenia-pogue-build cat /usr/share/doc/liblz4-dev/copyright | show "lz4: copyright"
-docker run --rm xenia-pogue-build cat /usr/share/doc/libstdc++-14-dev/copyright | show "libstdc++: copyright"
+for f in NOTICE COPYING.LIB THIRD-PARTY.md core/fonts/OFL.txt; do show "pogue-overlay: ${f##*/}" < upstream/pogue-overlay/$f; done
+for f in upstream/xenia-edge/assets/font/*-OFL.txt; do show "font: ${f##*/}" < "$f"; done
+show "SDL_GameControllerDB: LICENSE" < upstream/SDL_GameControllerDB/LICENSE
+docker run --rm --network none xenia-pogue-build cat /usr/share/doc/liblz4-dev/copyright | show "lz4: copyright"
+docker run --rm --network none xenia-pogue-build cat /usr/share/doc/libstdc++-14-dev/copyright | show "libstdc++: copyright"
 
 # everything that went into the build is either listed above or known not to need it
 known=' CMakeFiles boost_context ffmpeg-xenia glslang-build-info mbedtls-xenia microprofile renderdoc stb '
-used=$(docker run --rm -v "$PWD:$PWD:ro" -w "$PWD/build/release" xenia-pogue-build ninja -t deps |
+used=$(docker run --rm --network none -v "$PWD:$PWD:ro" -w "$PWD/build/release" xenia-pogue-build ninja -t deps |
     grep -oP 'third_party/\K[^/ ]+(?=/)' | sort -u)
 for d in $used; do
     [[ $known == *" $d "* ]] || grep -q "^$d " scripts/licences.sh || { echo "no licence listed for $d" >&2; exit 1; }

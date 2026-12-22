@@ -1,5 +1,5 @@
 diff --git a/src/xenia/hid/input_system.cc b/src/xenia/hid/input_system.cc
-index 7191635..a4e7077 100644
+index 7191635261..a4e7077d89 100644
 --- a/src/xenia/hid/input_system.cc
 +++ b/src/xenia/hid/input_system.cc
 @@ -42,6 +42,28 @@ DEFINE_transient_string(
@@ -82,7 +82,7 @@ index 7191635..a4e7077 100644
      // it returns.
      auto& bindings = slot_bindings_[slot];
 diff --git a/src/xenia/hid/sdl/sdl_input_driver.cc b/src/xenia/hid/sdl/sdl_input_driver.cc
-index b80b779..f61da74 100644
+index b80b7799c1..f61da7413a 100644
 --- a/src/xenia/hid/sdl/sdl_input_driver.cc
 +++ b/src/xenia/hid/sdl/sdl_input_driver.cc
 @@ -217,7 +217,10 @@ void SDLInputDriver::SDLEventThread(std::promise<X_STATUS> init_result) {
@@ -109,7 +109,7 @@ index b80b779..f61da74 100644
      sdl_events_unflushed_ = 0;
    }
 diff --git a/src/xenia/hid/sdl/sdl_input_driver.h b/src/xenia/hid/sdl/sdl_input_driver.h
-index 4d1c6d3..d0fdc3b 100644
+index 4d1c6d3f80..d0fdc3b216 100644
 --- a/src/xenia/hid/sdl/sdl_input_driver.h
 +++ b/src/xenia/hid/sdl/sdl_input_driver.h
 @@ -22,7 +22,7 @@

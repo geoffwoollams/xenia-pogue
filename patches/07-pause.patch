@@ -1,5 +1,5 @@
 diff --git a/src/xenia/apu/sdl/sdl_audio_driver.cc b/src/xenia/apu/sdl/sdl_audio_driver.cc
-index bd989d0..ffe48f7 100644
+index bd989d061e..ffe48f71b6 100644
 --- a/src/xenia/apu/sdl/sdl_audio_driver.cc
 +++ b/src/xenia/apu/sdl/sdl_audio_driver.cc
 @@ -14,6 +14,7 @@
@@ -22,7 +22,7 @@ index bd989d0..ffe48f7 100644
    }
    const auto driver = static_cast<SDLAudioDriver*>(userdata);
 diff --git a/src/xenia/base/clock.cc b/src/xenia/base/clock.cc
-index 20d406f..e75906f 100644
+index 20d406f44b..e75906fb08 100644
 --- a/src/xenia/base/clock.cc
 +++ b/src/xenia/base/clock.cc
 @@ -9,6 +9,7 @@
@@ -75,7 +75,7 @@ index 20d406f..e75906f 100644
  
  void Clock::set_guest_time_scalar(double scalar) {
 diff --git a/src/xenia/base/clock.h b/src/xenia/base/clock.h
-index ecfe442..f39a083 100644
+index ecfe44284e..f39a083341 100644
 --- a/src/xenia/base/clock.h
 +++ b/src/xenia/base/clock.h
 @@ -68,6 +68,12 @@ class Clock {
@@ -92,7 +92,7 @@ index ecfe442..f39a083 100644
    // and scaling.
    static uint64_t QueryGuestTickCount();
 diff --git a/src/xenia/gpu/graphics_system.cc b/src/xenia/gpu/graphics_system.cc
-index 321c58f..bd2b8f4 100644
+index 321c58f1bc..bd2b8f41e0 100644
 --- a/src/xenia/gpu/graphics_system.cc
 +++ b/src/xenia/gpu/graphics_system.cc
 @@ -203,6 +203,10 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
@@ -107,7 +107,7 @@ index 321c58f..bd2b8f4 100644
                // Read guest_display_refresh_cap cvar each frame to allow
                // runtime changes
 diff --git a/src/xenia/kernel/guest_scheduler.cc b/src/xenia/kernel/guest_scheduler.cc
-index f7d2638..497c958 100644
+index f7d26387cf..497c9580fd 100644
 --- a/src/xenia/kernel/guest_scheduler.cc
 +++ b/src/xenia/kernel/guest_scheduler.cc
 @@ -2197,7 +2197,8 @@ void GuestScheduler::WatchdogLoop() {

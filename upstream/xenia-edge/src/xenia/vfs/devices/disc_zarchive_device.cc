@@ -1,0 +1,150 @@
+/**
+ ******************************************************************************
+ * Xenia : Xbox 360 Emulator Research Project                                 *
+ ******************************************************************************
+ * Copyright 2023 Ben Vanik. All rights reserved.                             *
+ * Released under the BSD license - see LICENSE in the root for more details. *
+ ******************************************************************************
+ */
+
+#include "xenia/vfs/devices/disc_zarchive_device.h"
+
+#include "xenia/base/filesystem.h"
+#include "xenia/base/literals.h"
+#include "xenia/base/logging.h"
+#include "xenia/base/math.h"
+#include "xenia/vfs/devices/disc_zarchive_entry.h"
+
+#include "third_party/zarchive/include/zarchive/zarchivereader.h"
+
+namespace xe {
+namespace vfs {
+
+DiscZarchiveDevice::DiscZarchiveDevice(const std::string_view mount_path,
+                                       const std::filesystem::path& host_path)
+    : Device(mount_path), name_("GDFX"), host_path_(host_path), reader_() {}
+
+DiscZarchiveDevice::~DiscZarchiveDevice() {};
+
+bool DiscZarchiveDevice::Initialize() {
+  reader_ =
+      std::unique_ptr<ZArchiveReader>(ZArchiveReader::OpenFromFile(host_path_));
+
+  if (!reader_) {
+    XELOGE("Disc ZArchive could not be opened");
+    return false;
+  }
+
+  // The archive has no file times, so every entry takes the archive file's.
+  if (auto info = xe::filesystem::GetInfo(host_path_)) {
+    timestamp_ = info->write_timestamp;
+  }
+
+  constexpr std::string_view root_path = "/";
+  const ZArchiveNodeHandle handle = reader_->LookUp(root_path);
+  XELOGI("DiscZarchiveDevice::Initialize: root LookUp('{}') -> handle={}",
+         root_path, static_cast<uint32_t>(handle));
+  auto root_entry = new DiscZarchiveEntry(this, nullptr, root_path);
+  root_entry->attributes_ = kFileAttributeDirectory;
+  root_entry->handle_ = static_cast<uint32_t>(handle);
+  root_entry->name_ = root_path;
+  root_entry->absolute_path_ = root_path;
+  root_entry_ = std::unique_ptr<Entry>(root_entry);
+
+  bool result = ReadAllEntries("", root_entry, nullptr);
+  XELOGI(
+      "DiscZarchiveDevice::Initialize: ReadAllEntries returned {}, "
+      "root has {} children",
+      result, root_entry->children().size());
+  return result;
+}
+
+void DiscZarchiveDevice::Dump(StringBuffer* string_buffer) {
+  auto global_lock = global_critical_region_.Acquire();
+  root_entry_->Dump(string_buffer, 0);
+}
+
+Entry* DiscZarchiveDevice::ResolvePath(const std::string_view path) {
+  // The filesystem will have stripped our prefix off already, so the path will
+  // be in the form:
+  // some\PATH.foo
+  XELOGFS("DiscZarchiveDevice::ResolvePath({})", path);
+
+  if (!reader_) {
+    return nullptr;
+  }
+
+  // The entry tree mirrors the archive, so a separate archive LookUp first
+  // would only repeat the walk.
+  return root_entry_->ResolvePath(path);
+}
+
+bool DiscZarchiveDevice::ReadAllEntries(const std::string& path,
+                                        DiscZarchiveEntry* node,
+                                        DiscZarchiveEntry* parent) {
+  const ZArchiveNodeHandle handle = node->handle_;
+
+  if (handle == ZARCHIVE_INVALID_NODE) {
+    return false;
+  }
+
+  if (reader_->IsFile(handle)) {
+    auto entry = new DiscZarchiveEntry(this, parent, path);
+    entry->attributes_ = kFileAttributeReadOnly;
+    entry->handle_ = static_cast<uint32_t>(handle);
+    entry->parent_ = parent;
+    entry->children_.push_back(std::unique_ptr<Entry>(entry));
+    return true;
+  }
+
+  if (reader_->IsDirectory(handle)) {
+    const uint32_t count = reader_->GetDirEntryCount(handle);
+
+    for (uint32_t i = 0; i < count; i++) {
+      ZArchiveReader::DirEntry dirEntry;
+      if (!reader_->GetDirEntry(handle, i, dirEntry)) {
+        XELOGE("Invalid ZArchive directory! Skipping loading");
+        return false;
+      }
+
+      const std::string full_path = path + std::string(dirEntry.name);
+      const ZArchiveNodeHandle fileHandle = reader_->LookUp(full_path);
+      if (fileHandle == ZARCHIVE_INVALID_NODE) {
+        XELOGE("DiscZarchiveDevice::ReadAllEntries: LookUp failed for '{}'",
+               full_path);
+        return false;
+      }
+
+      auto entry = new DiscZarchiveEntry(this, parent, full_path);
+      entry->handle_ = static_cast<uint32_t>(fileHandle);
+      entry->data_offset_ = 0;
+
+      entry->create_timestamp_ = timestamp_;
+      entry->access_timestamp_ = timestamp_;
+      entry->write_timestamp_ = timestamp_;
+      entry->parent_ = node;
+
+      if (dirEntry.isDirectory) {
+        entry->data_size_ = 0;
+        entry->size_ = dirEntry.size;
+        entry->attributes_ = kFileAttributeDirectory | kFileAttributeReadOnly;
+        node->children_.push_back(std::unique_ptr<Entry>(entry));
+        if (!ReadAllEntries(full_path + "\\", entry, node)) {
+          return false;
+        }
+      } else if (dirEntry.isFile) {
+        entry->data_size_ = entry->size_ = reader_->GetFileSize(fileHandle);
+        entry->attributes_ = kFileAttributeReadOnly;
+        entry->allocation_size_ =
+            xe::round_up(entry->size_, bytes_per_sector());
+        node->children_.push_back(std::unique_ptr<Entry>(entry));
+      }
+    }
+    return true;
+  }
+
+  return false;
+}
+
+}  // namespace vfs
+}  // namespace xe
