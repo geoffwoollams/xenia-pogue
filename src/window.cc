@@ -6,8 +6,10 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <cstdlib>
 
+#include "menu.h"
 #include "xenia/base/logging.h"
 #include "xenia/ui/menu_item.h"
 #include "xenia/ui/surface_gnulinux.h"
@@ -26,6 +28,7 @@ constexpr uint64_t kMouseIdleMs = 3000;
 
 const char* app_id = "pogue";
 bool start_windowed = false;
+Menu* menu = nullptr;
 GameWindow* game_window = nullptr;
 
 void Wake() {
@@ -111,8 +114,7 @@ void AppContext::NotifyUILoopOfPendingFunctions() { Wake(); }
 void AppContext::Run() {
   while (!HasQuitFromUIThread()) {
     SDL_Event event;
-    // The wait is short for the paints and the pointer that Update times
-    bool any = SDL_WaitEventTimeout(&event, 100);
+    bool any = SDL_WaitEventTimeout(&event, game_window ? game_window->NextUpdate() : 100);
     while (any && !HasQuitFromUIThread()) {
       if (game_window) {
         game_window->HandleEvent(event);
@@ -126,7 +128,8 @@ void AppContext::Run() {
   }
 }
 
-void GameWindow::SetApp(const char* name, const char* id, bool windowed) {
+void GameWindow::SetApp(const char* name, const char* id, bool windowed, Menu* over) {
+  menu = over;
   app_id = id;
   start_windowed = windowed;
   SDL_SetAppMetadata(name, nullptr, id);
@@ -150,6 +153,8 @@ bool GameWindow::OpenImpl() {
   SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
   SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
   SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN, !start_windowed);
+  SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_BORDERLESS_BOOLEAN,
+                         menu->window_flags() & SDL_WINDOW_BORDERLESS);
   // xenia makes the Vulkan surface itself
   SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_EXTERNAL_GRAPHICS_CONTEXT_BOOLEAN, true);
   window_ = SDL_CreateWindowWithProperties(props);
@@ -158,12 +163,12 @@ bool GameWindow::OpenImpl() {
     XELOGE("SDL_CreateWindow: {}", SDL_GetError());
     return false;
   }
+  menu->Attach(window_);
   SDL_SyncWindow(window_);
   game_window = this;
   OnDesiredFullscreenUpdate(!start_windowed);
   UpdateSize();
-  WindowDestructionReceiver receiver(this);
-  OnFocusUpdate(SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS, receiver);
+  UpdateFocus();
   return true;
 }
 
@@ -189,6 +194,7 @@ void GameWindow::LoadAndApplyIcon(const void* buffer, size_t size, bool can_appl
     return;
   }
   if (SDL_Surface* icon = SDL_LoadPNG_IO(SDL_IOFromConstMem(buffer, size), true)) {
+    menu->SetIcon(icon);
     SDL_SetWindowIcon(window_, icon);
     SDL_DestroySurface(icon);
   }
@@ -235,7 +241,14 @@ void GameWindow::RequestPaintAfterImpl(uint32_t milliseconds) {
   paint_at_ = SDL_GetTicks() + milliseconds;
 }
 
+int GameWindow::NextUpdate() const {
+  // Short for the paints and the pointer that Update times
+  return std::min(menu->NextUpdate(), 100);
+}
+
 void GameWindow::Update() {
+  menu->Update();
+  UpdateFocus();
   const uint64_t now = SDL_GetTicks();
   if (uint64_t at = paint_at_; at && now >= at) {
     paint_at_ = 0;
@@ -244,7 +257,7 @@ void GameWindow::Update() {
   if (paint_requested_.exchange(false) && HasSurface()) {
     OnPaint(true);
   }
-  if (!mouse_hidden_ && HasFocus() && now - mouse_moved_at_ > kMouseIdleMs) {
+  if (!mouse_hidden_ && focused_ && now - mouse_moved_at_ > kMouseIdleMs) {
     mouse_hidden_ = true;
     SDL_HideCursor();
   }
@@ -267,6 +280,16 @@ void GameWindow::UpdateSize() {
   SDL_GetWindowSizeInPixels(window_, &width, &height);
   WindowDestructionReceiver receiver(this);
   OnActualSizeUpdate(width, height, receiver);
+}
+
+// While the menu is open the game has no focus: it lets go of the keys it holds
+void GameWindow::UpdateFocus() {
+  const bool focused = (SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS) && !menu->HasInput();
+  if (focused != focused_) {
+    focused_ = focused;
+    WindowDestructionReceiver receiver(this);
+    OnFocusUpdate(focused, receiver);
+  }
 }
 
 void GameWindow::HandleKey(const SDL_Event& event) {
@@ -304,6 +327,16 @@ void GameWindow::HandleKey(const SDL_Event& event) {
 }
 
 void GameWindow::HandleEvent(const SDL_Event& event) {
+  if (event.type == SDL_EVENT_MOUSE_MOTION) {
+    mouse_moved_at_ = SDL_GetTicks();
+    if (mouse_hidden_) {
+      mouse_hidden_ = false;
+      SDL_ShowCursor();
+    }
+  }
+  if (menu->HandleEvent(event)) {
+    return;
+  }
   WindowDestructionReceiver receiver(this);
   const float density = SDL_GetWindowPixelDensity(window_);
   switch (event.type) {
@@ -333,18 +366,13 @@ void GameWindow::HandleEvent(const SDL_Event& event) {
     }
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
     case SDL_EVENT_WINDOW_FOCUS_LOST:
-      OnFocusUpdate(event.type == SDL_EVENT_WINDOW_FOCUS_GAINED, receiver);
+      UpdateFocus();
       break;
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
       HandleKey(event);
       break;
     case SDL_EVENT_MOUSE_MOTION: {
-      mouse_moved_at_ = SDL_GetTicks();
-      if (mouse_hidden_) {
-        mouse_hidden_ = false;
-        SDL_ShowCursor();
-      }
       MouseEvent e(this, MouseEvent::Button::kNone, int32_t(event.motion.x * density),
                    int32_t(event.motion.y * density));
       OnMouseMove(e, receiver);

@@ -1,0 +1,122 @@
+diff --git a/src/xenia/apu/sdl/sdl_audio_driver.cc b/src/xenia/apu/sdl/sdl_audio_driver.cc
+index bd989d0..ffe48f7 100644
+--- a/src/xenia/apu/sdl/sdl_audio_driver.cc
++++ b/src/xenia/apu/sdl/sdl_audio_driver.cc
+@@ -14,6 +14,7 @@
+ #include "xenia/apu/apu_flags.h"
+ #include "xenia/apu/conversion.h"
+ #include "xenia/base/assert.h"
++#include "xenia/base/clock.h"
+ #include "xenia/base/logging.h"
+ #include "xenia/base/profiling.h"
+ #include "xenia/helper/sdl/sdl_helper.h"
+@@ -143,7 +144,9 @@ void SDLAudioDriver::Shutdown() {
+ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream,
+                                  int additional_amount, int total_amount) {
+   SCOPE_profile_cpu_f("apu");
+-  if (!userdata || !stream || additional_amount <= 0) {
++  // Paused: silence, and the frames stay queued.
++  if (!userdata || !stream || additional_amount <= 0 ||
++      Clock::IsGuestPaused()) {
+     return;
+   }
+   const auto driver = static_cast<SDLAudioDriver*>(userdata);
+diff --git a/src/xenia/base/clock.cc b/src/xenia/base/clock.cc
+index 20d406f..e75906f 100644
+--- a/src/xenia/base/clock.cc
++++ b/src/xenia/base/clock.cc
+@@ -9,6 +9,7 @@
+ 
+ #include "xenia/base/clock.h"
+ 
++#include <atomic>
+ #include <mutex>
+ 
+ #include "xenia/base/assert.h"
+@@ -63,6 +64,8 @@ using tick_mutex_type = std::mutex;
+ // std::mutex tick_mutex_;
+ static tick_mutex_type tick_mutex_;
+ 
++static std::atomic<bool> guest_paused_{false};
++
+ static void RecomputeGuestSystemTimeRatio() {
+   std::pair<uint64_t, uint64_t> frac(uint64_t(10000000), guest_tick_frequency_);
+   reduce_fraction(frac);
+@@ -107,6 +110,9 @@ uint64_t UpdateGuestClock() {
+                                    ? host_tick_count - last_host_tick_count_
+                                    : 0;
+     last_host_tick_count_ = host_tick_count;
++    if (guest_paused_.load(std::memory_order_relaxed)) {
++      return last_guest_tick_count_;
++    }
+     uint64_t guest_tick_delta =
+         host_tick_delta * guest_tick_ratio_.first / guest_tick_ratio_.second;
+     last_guest_tick_count_ += guest_tick_delta;
+@@ -146,6 +152,21 @@ uint64_t Clock::QueryHostTickCount() {
+   return host_tick_count_platform();
+ }
+ 
++void Clock::SetGuestPaused(bool paused) {
++  // The time until now counts the way it was, and later time the new way.
++  UpdateGuestClock();
++  {
++    std::lock_guard<tick_mutex_type> lock(tick_mutex_);
++    last_host_tick_count_ = QueryHostTickCount();
++    guest_paused_ = paused;
++  }
++  guest_paused_.notify_all();
++}
++
++bool Clock::IsGuestPaused() { return guest_paused_; }
++
++void Clock::WaitWhileGuestPaused() { guest_paused_.wait(true); }
++
+ double Clock::guest_time_scalar() { return guest_time_scalar_; }
+ 
+ void Clock::set_guest_time_scalar(double scalar) {
+diff --git a/src/xenia/base/clock.h b/src/xenia/base/clock.h
+index ecfe442..f39a083 100644
+--- a/src/xenia/base/clock.h
++++ b/src/xenia/base/clock.h
+@@ -68,6 +68,12 @@ class Clock {
+   // Sets the guest ticks-per-second.
+   static void set_guest_tick_frequency(uint64_t frequency);
+ 
++  // Stops the guest's time and lets it go on from there. What gives the guest
++  // its pictures, vblanks and sound waits meanwhile, and so does the guest.
++  static void SetGuestPaused(bool paused);
++  static bool IsGuestPaused();
++  static void WaitWhileGuestPaused();
++
+   // Queries the current guest tick count, accounting for frequency adjustment
+   // and scaling.
+   static uint64_t QueryGuestTickCount();
+diff --git a/src/xenia/gpu/graphics_system.cc b/src/xenia/gpu/graphics_system.cc
+index 321c58f..bd2b8f4 100644
+--- a/src/xenia/gpu/graphics_system.cc
++++ b/src/xenia/gpu/graphics_system.cc
+@@ -203,6 +203,10 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
+                 xe::threading::Sleep(std::chrono::milliseconds(100));
+                 continue;
+               }
++              if (Clock::IsGuestPaused()) {
++                xe::threading::Sleep(std::chrono::milliseconds(5));
++                continue;
++              }
+ 
+               // Read guest_display_refresh_cap cvar each frame to allow
+               // runtime changes
+diff --git a/src/xenia/kernel/guest_scheduler.cc b/src/xenia/kernel/guest_scheduler.cc
+index f7d2638..497c958 100644
+--- a/src/xenia/kernel/guest_scheduler.cc
++++ b/src/xenia/kernel/guest_scheduler.cc
+@@ -2197,7 +2197,8 @@ void GuestScheduler::WatchdogLoop() {
+     // Only meaningful once something has been dispatched, so a title still
+     // loading is not reported.
+     uint32_t frame = xe::logging::GetFrameNumber();
+-    if (frame != last_frame_number_ || !dispatched_any_.load()) {
++    if (frame != last_frame_number_ || !dispatched_any_.load() ||
++        Clock::IsGuestPaused()) {
+       last_frame_number_ = frame;
+       no_progress_ticks_ = 0;
+       no_progress_reported_ = false;

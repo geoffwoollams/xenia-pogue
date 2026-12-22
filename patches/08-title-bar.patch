@@ -1,0 +1,118 @@
+diff --git a/src/xenia/ui/presenter.cc b/src/xenia/ui/presenter.cc
+index f9419a3..d60a681 100644
+--- a/src/xenia/ui/presenter.cc
++++ b/src/xenia/ui/presenter.cc
+@@ -549,6 +549,10 @@ void Presenter::SetGuestOutputPaintConfigFromUIThread(
+       request_repaint = true;
+     }
+   }
++  if (guest_output_paint_config_.GetTopInset() != new_config.GetTopInset()) {
++    modified = true;
++    request_repaint = true;
++  }
+   if (guest_output_paint_config_.GetDither() != new_config.GetDither()) {
+     modified = true;
+     request_repaint = true;
+@@ -789,13 +793,18 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
+                    old_scale);
+   };
+ 
++  const uint32_t top_inset =
++      std::min(config.GetTopInset(), surface_height_in_paint_connection_ - 1);
++  const uint32_t picture_height =
++      surface_height_in_paint_connection_ - top_inset;
++
+   // Final output location and dimensions.
+   // All host location calculations are DPI-independent, conceptually depending
+   // only on the aspect ratios, not the absolute values.
+   uint32_t output_width, output_height;
+   if (uint64_t(surface_width_in_paint_connection_) *
+           properties.display_aspect_ratio_y >
+-      uint64_t(surface_height_in_paint_connection_) *
++      uint64_t(picture_height) *
+           properties.display_aspect_ratio_x) {
+     // The window is wider that the source - crop along Y to preserve the aspect
+     // ratio while stretching throughout the entire surface's width, then limit
+@@ -814,15 +823,15 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
+                                      properties.display_aspect_ratio_x);
+     bool letterbox = false;
+     if (output_height * present_safe_area >
+-        surface_height_in_paint_connection_ * 100) {
++        picture_height * 100) {
+       // Don't crop out more than the safe area margin - letterbox or stretch.
+-      output_height = rescale_unsigned(surface_height_in_paint_connection_, 100,
++      output_height = rescale_unsigned(picture_height, 100,
+                                        present_safe_area);
+       letterbox = true;
+     }
+     if (letterbox && cvars::present_letterbox) {
+       output_width = rescale_unsigned(
+-          surface_height_in_paint_connection_ * 100,
++          picture_height * 100,
+           properties.display_aspect_ratio_x,
+           properties.display_aspect_ratio_y * present_safe_area);
+       // output_width might have been rounded up already by rescale_unsigned, so
+@@ -836,7 +845,7 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
+     }
+     // output_height might have been rounded up already by rescale_unsigned, so
+     // rounding down in this division.
+-    flow.output_y = (int32_t(surface_height_in_paint_connection_) -
++    flow.output_y = (int32_t(picture_height) -
+                      int32_t(output_height)) /
+                     2;
+   } else {
+@@ -851,7 +860,7 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
+       present_safe_area = 100;
+     }
+     // Scale the desired height by the W:H aspect ratio to get the width.
+-    output_width = rescale_unsigned(surface_height_in_paint_connection_,
++    output_width = rescale_unsigned(picture_height,
+                                     properties.display_aspect_ratio_x,
+                                     properties.display_aspect_ratio_y);
+     bool letterbox = false;
+@@ -869,11 +878,11 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
+           properties.display_aspect_ratio_x * present_safe_area);
+       // output_height might have been rounded up already by rescale_unsigned,
+       // so rounding down in this division.
+-      flow.output_y = (int32_t(surface_height_in_paint_connection_) -
++      flow.output_y = (int32_t(picture_height) -
+                        int32_t(output_height)) /
+                       2;
+     } else {
+-      output_height = surface_height_in_paint_connection_;
++      output_height = picture_height;
+       flow.output_y = 0;
+     }
+     // output_width might have been rounded up already by rescale_unsigned, so
+@@ -883,6 +892,8 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
+         2;
+   }
+ 
++  flow.output_y += int32_t(top_inset);
++
+   {
+     std::lock_guard<std::mutex> lock(guest_output_paint_area_mutex_);
+     guest_output_paint_area_ = {
+diff --git a/src/xenia/ui/presenter.h b/src/xenia/ui/presenter.h
+index 5e16c27..0afad07 100644
+--- a/src/xenia/ui/presenter.h
++++ b/src/xenia/ui/presenter.h
+@@ -235,6 +235,10 @@ class Presenter {
+       allow_overscan_cutoff_ = new_allow_overscan_cutoff;
+     }
+ 
++    // Rows of the surface above the guest output, for a title bar.
++    uint32_t GetTopInset() const { return top_inset_; }
++    void SetTopInset(uint32_t new_top_inset) { top_inset_ = new_top_inset; }
++
+     Effect GetEffect() const { return effect_; }
+     void SetEffect(Effect new_effect) { effect_ = new_effect; }
+ 
+@@ -276,6 +280,7 @@ class Presenter {
+     // and must use the kBilinear effect as the image must be as close to the
+     // original front buffer as possible.
+     bool allow_overscan_cutoff_ = false;
++    uint32_t top_inset_ = 0;
+     Effect effect_ = Effect::kBilinear;
+     float cas_additional_sharpness_ = kCasAdditionalSharpnessDefault;
+     uint32_t fsr_max_upsampling_passes_ = kFsrMaxUpscalingPassesMax;

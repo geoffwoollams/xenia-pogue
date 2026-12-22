@@ -9,7 +9,7 @@ show() { printf '\n======== %s\n\n' "$1"; cat; }
 
 echo "What is in xenia-pogue besides its own code (COPYING, NOTICE) and xenia-edge's (LICENSE), and the licences it comes under.
 
-FFmpeg and mspack are under the LGPL 2.1. Their source is lgpl-sources.tar.xz in the same release, and
+FFmpeg and mspack are under the LGPL 2.1, and pogue-overlay under the LGPL 3. Their source is lgpl-sources.tar.xz in the same release, and
 https://github.com/geoffwoollams/xenia-pogue at $1 has everything to build this program again with other versions of
 them (DESIGN.md, Building).
 
@@ -52,6 +52,7 @@ zlib-ng LICENSE.md
 zstd LICENSE
 LIST
 sed -n '/^\/\*\*\*/,/\*\*\*\/$/p' $tp/renderdoc/renderdoc_app.h | show "renderdoc: renderdoc_app.h"
+for f in NOTICE COPYING.LIB THIRD-PARTY.md core/fonts/OFL.txt; do show "pogue-overlay: ${f##*/}" < build/pogue-overlay/$f; done
 for f in build/xenia-edge/assets/font/*-OFL.txt; do show "font: ${f##*/}" < "$f"; done
 curl -fsSL https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/3fcd764d7663159540146fc2840e044938581c1e/LICENSE | show "SDL_GameControllerDB: LICENSE"
 docker run --rm xenia-pogue-build cat /usr/share/doc/liblz4-dev/copyright | show "lz4: copyright"

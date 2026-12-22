@@ -1,2 +1,4 @@
-# The xenia-edge commit xenia-pogue is built from (scripts/fetch.sh)
+# The xenia-edge commit xenia-pogue is built from, and pogue-overlay (scripts/fetch.sh). "folder" in place of a commit takes
+# that folder as it is, relative to this one: pogue-overlay isn't published yet.
 https://github.com/has207/xenia-edge.git e5158a608867d11e7004cf75ef1e1ab80f8c6349
+../pogue-overlay folder

@@ -6,8 +6,11 @@
 #include <SDL3/SDL.h>
 
 #include <cstdio>
+#include <algorithm>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -16,12 +19,15 @@
 #include <vector>
 
 #include "games.h"
+#include "menu.h"
 #include "third_party/fmt/include/fmt/format.h"
 #include "third_party/rapidjson/include/rapidjson/prettywriter.h"
 #include "third_party/rapidjson/include/rapidjson/stringbuffer.h"
 #include "third_party/utfcpp/source/utf8.h"
 #include "window.h"
 #include "xenia/apu/sdl/sdl_audio_system.h"
+#include "xenia/apu/apu_flags.h"
+#include "xenia/base/clock.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/platform_amd64.h"
@@ -137,12 +143,20 @@ class Game {
   explicit Game(Launch launch) : launch_(std::move(launch)) {}
 
   int Run() {
-    const std::string name = launch_.title.empty() ? launch_.path.stem().string() : launch_.title;
-    GameWindow::SetApp(name.c_str(), "pogue", launch_.windowed);
+    const char* given = std::getenv("POGUE_OVERLAY_TITLE");
+    name_ = !launch_.title.empty() ? launch_.title : given && *given ? given : launch_.path.stem().string();
+    const std::string& name = name_;
+    menu_ = std::make_unique<Menu>(launch_.title);
+    if (!menu_->titled()) {
+      menu_->SetTitle(name);
+    }
+    menu_->on_action = [this](const PogueOverlayAction& action) { DoAction(action); };
+    GameWindow::SetApp(name.c_str(), "pogue", launch_.windowed, menu_.get());
     if (!SDL_Init(SDL_INIT_VIDEO)) {
       PrintError(fmt::format("no window could be opened: {}", SDL_GetError()));
       return 1;
     }
+    LoadVolume();
     xe::Profiler::Initialize();
     xe::Profiler::ThreadEnter("Main");
     xe::amd64::InitFeatureFlags();
@@ -184,8 +198,10 @@ class Game {
     emulator_->on_launch.AddListener([this](uint32_t, std::string_view title) {
       context_->CallInUIThread([this, title = std::string(title)] {
         ConnectWindow();
-        if (launch_.title.empty() && !title.empty()) {
+        if (!menu_->titled() && !title.empty()) {
+          name_ = title;
           window_->SetTitle(title);
+          menu_->SetTitle(title);
         }
       });
     });
@@ -224,6 +240,111 @@ class Game {
     }
     emulator_->WaitUntilExit();
     context_->RequestDeferredQuit();
+  }
+
+  void DoAction(const PogueOverlayAction& action) {
+    xe::hid::InputSystem* input = emulator_->input_system();
+    switch (action.type) {
+      case POGUE_OVERLAY_MENU_OPENED:
+        // The game sees nothing held, then nothing of what closed the menu
+        if (input) {
+          input->AddUIInputBlocker();
+          blocked_ = true;
+        }
+        break;
+      case POGUE_OVERLAY_MENU_CLOSED:
+        if (blocked_) {
+          input->RemoveUIInputBlocker();
+          blocked_ = false;
+        }
+        break;
+      case POGUE_OVERLAY_SET_PAUSED:
+        xe::Clock::SetGuestPaused(action.a);
+        if (action.a && input) {
+          const auto lock = input->lock();
+          for (uint32_t player = 0; player < xe::XUserMaxUserCount; ++player) {
+            xe::hid::X_INPUT_VIBRATION still = {};
+            input->SetState(player, &still);
+          }
+        }
+        break;
+      case POGUE_OVERLAY_SET_VOLUME:
+        xe::apu::SetVolume(uint32_t(action.a));
+        if (volume_kept_) {
+          std::ofstream(DataFolder() / "volume") << action.a;
+        }
+        break;
+      case POGUE_OVERLAY_SCREENSHOT:
+        menu_->ScreenshotTaken(TakeScreenshot());
+        break;
+      case POGUE_OVERLAY_QUIT:
+        window_->RequestClose();
+        break;
+      default:
+        break;
+    }
+  }
+
+  // As it was left in the menu, unless the launcher has set one
+  void LoadVolume() {
+    int volume = 100;
+    for (const std::string& setting : launch_.settings) {
+      if (setting.starts_with("volume=")) {
+        volume_kept_ = false;
+        volume = std::atoi(setting.c_str() + 7);
+      }
+    }
+    if (volume_kept_) {
+      std::ifstream file(DataFolder() / "volume");
+      if (!(file >> volume)) {
+        volume = 100;
+      }
+      volume = std::clamp(volume, 0, 100);
+      xe::apu::SetVolume(uint32_t(volume));
+    }
+    menu_->SetVolume(std::clamp(volume, 0, 100));
+  }
+
+  // The game's picture alone, where the desktop keeps screenshots
+  bool TakeScreenshot() {
+    xe::ui::RawImage image;
+    if (!presenter_ || !presenter_->CaptureGuestOutput(image) || !image.width || !image.height) {
+      return false;
+    }
+    const char* folder = SDL_GetUserFolder(SDL_FOLDER_SCREENSHOTS);
+    if (!folder) {
+      folder = SDL_GetUserFolder(SDL_FOLDER_PICTURES);
+    }
+    const fs::path in = folder ? fs::path(folder) : DataFolder() / "screenshots";
+    std::error_code error;
+    fs::create_directories(in, error);
+    std::string name = utf8::replace_invalid(name_).substr(0, 200);
+    name.resize(size_t(utf8::find_invalid(name.begin(), name.end()) - name.begin()));
+    for (char& c : name) {
+      if (c == '/' || uint8_t(c) < ' ') {
+        c = '_';
+      }
+    }
+    if (name.empty() || name[0] == '.') {
+      name = "Game" + name;
+    }
+    char time[32];
+    const std::time_t now = std::time(nullptr);
+    std::strftime(time, sizeof time, " %Y-%m-%d %H-%M-%S", std::localtime(&now));
+    fs::path path = in / (name + time + ".png");
+    for (int i = 2; fs::exists(path, error); ++i) {
+      path = in / fmt::format("{}{} {}.png", name, time, i);
+    }
+    SDL_Surface* picture = SDL_CreateSurfaceFrom(int(image.width), int(image.height), SDL_PIXELFORMAT_RGBX32,
+                                                 image.data.data(), int(image.stride));
+    SDL_Surface* plain = picture ? SDL_ConvertSurface(picture, SDL_PIXELFORMAT_RGB24) : nullptr;
+    const bool worked = plain && SDL_SavePNG(plain, path.c_str());
+    SDL_DestroySurface(plain);
+    SDL_DestroySurface(picture);
+    if (!worked) {
+      XELOGE("No screenshot written to {}: {}", path.string(), SDL_GetError());
+    }
+    return worked;
   }
 
   static std::vector<std::unique_ptr<xe::hid::InputDriver>> CreateInput(xe::ui::Window* window) {
@@ -280,10 +401,12 @@ class Game {
     if (immediate_) {
       immediate_->SetPresenter(presenter);
       drawer_->SetPresenterAndImmediateDrawer(presenter, immediate_.get());
+      menu_->SetPresenter(presenter, immediate_.get());
     }
   }
 
   void DisconnectWindow() {
+    menu_->SetPresenter(nullptr, nullptr);
     drawer_->SetPresenterAndImmediateDrawer(nullptr, nullptr);
     immediate_.reset();
     window_->SetPresenter(nullptr);
@@ -292,6 +415,10 @@ class Game {
 
   Launch launch_;
   Listener listener_{*this};
+  std::string name_;
+  bool volume_kept_ = true;
+  bool blocked_ = false;
+  std::unique_ptr<Menu> menu_;
   std::unique_ptr<AppContext> context_;
   std::unique_ptr<xe::Emulator> emulator_;
   std::unique_ptr<xe::ui::Window> window_;

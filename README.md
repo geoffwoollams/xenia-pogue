@@ -8,6 +8,10 @@ Runs Xbox 360 games for [Pogue](https://github.com/geoffwoollams/pogue). It is
 [xenia-edge](https://github.com/has207/xenia-edge) without its interface: no menus, launcher or settings window. The game
 opens in a window of its own, with its own name, and the program ends when the game does.
 
+It has the same title bar and in-game menu as Pogue's other runners. View+B on a controller, Shift+Esc or the title bar's
+menu button opens the menu: pause, volume, screenshot and quit. In full screen the title bar slides down when the mouse
+reaches the top.
+
 It is one program of about 25 MB (7 MB to download) for 64-bit Linux (glibc 2.35 or later), and needs a graphics card with Vulkan.
 
 [DESIGN.md](DESIGN.md) explains how it all works and why.
@@ -29,6 +33,9 @@ xenia-pogue launch PATH                  # shows the game, returns when it ends
 
 `PATH` is a disc image (`.iso`, `.zar`), a folder with a `default.xex` in it, a Games on Demand or Xbox Live Arcade
 package. `info` also takes a folder with any of those somewhere inside, and gives each game's own `path` for `launch`. F11 or Alt+Enter goes in and out of full screen.
+
+The launcher gives the title bar and the menu the game's picture, a logo, a colour and a language with pogue-overlay's
+`POGUE_OVERLAY_*` variables.
 
 Saves, profiles, shader caches and `log.txt` live in `~/.local/share/xenia-pogue/`, or in the folder `XENIA_POGUE_DATA`
 names. Game patches are read from `patches/` there.
@@ -52,7 +59,7 @@ https://github.com/geoffwoollams/xenia-pogue"** must be kept in every copy, modi
 says where.
 
 A release has the licences of the
-libraries in it in `THIRD-PARTY`, and the source of those under the LGPL (FFmpeg and mspack) beside it.
+libraries in it in `THIRD-PARTY`, and the source of those under the LGPL (FFmpeg, mspack and pogue-overlay) beside it.
 
 The game patches have no licence, so they are neither in this repository nor in its releases. xenia-edge's patch for the
 console's dashboard is left out too, since it holds a script of Microsoft's.

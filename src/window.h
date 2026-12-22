@@ -12,6 +12,8 @@ union SDL_Event;
 
 namespace pogue {
 
+class Menu;
+
 // Runs what xenia asks to have done on the UI thread, and the window's events.
 class AppContext final : public xe::ui::WindowedAppContext {
  public:
@@ -29,9 +31,11 @@ class GameWindow final : public xe::ui::Window {
   ~GameWindow() override;
 
   // Called before the window opens
-  static void SetApp(const char* name, const char* id, bool windowed);
+  static void SetApp(const char* name, const char* id, bool windowed, Menu* menu);
 
   void HandleEvent(const SDL_Event& event);
+  // How many milliseconds may pass before Update
+  int NextUpdate() const;
   // Between events: paints if asked to, and hides an idle mouse pointer
   void Update();
   bool GetMousePosition(int32_t& x, int32_t& y) const override;
@@ -51,10 +55,12 @@ class GameWindow final : public xe::ui::Window {
  private:
   void UpdateSize();
   void HandleKey(const SDL_Event& event);
+  void UpdateFocus();
 
   SDL_Window* window_ = nullptr;
   std::atomic<bool> paint_requested_{false};
   std::atomic<uint64_t> paint_at_{0};
+  bool focused_ = false;
   uint64_t mouse_moved_at_ = 0;
   bool mouse_hidden_ = false;
 };

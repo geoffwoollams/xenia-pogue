@@ -82,7 +82,7 @@ index 7191635..a4e7077 100644
      // it returns.
      auto& bindings = slot_bindings_[slot];
 diff --git a/src/xenia/hid/sdl/sdl_input_driver.cc b/src/xenia/hid/sdl/sdl_input_driver.cc
-index b80b779..402ddcf 100644
+index b80b779..f61da74 100644
 --- a/src/xenia/hid/sdl/sdl_input_driver.cc
 +++ b/src/xenia/hid/sdl/sdl_input_driver.cc
 @@ -217,7 +217,10 @@ void SDLInputDriver::SDLEventThread(std::promise<X_STATUS> init_result) {
@@ -97,6 +97,17 @@ index b80b779..402ddcf 100644
      xe::threading::Sleep(std::chrono::milliseconds(8));
    }
  
+@@ -679,8 +682,8 @@ void SDLInputDriver::HandleEvent(const SDL_Event& event) {
+   assert(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, SDL_EVENT_FIRST,
+                         SDL_EVENT_LAST) < 0xFFFF);
+ 
+-  // The queue could grow up to 3.5MB since it is never polled.
+-  if (++sdl_events_unflushed_ > 64) {
++  // The queue could grow up to 3.5MB since it is never polled without a window.
++  if (++sdl_events_unflushed_ > 64 && !SDL_WasInit(SDL_INIT_VIDEO)) {
+     SDL_FlushEvents(SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_FINGER_DOWN - 1);
+     sdl_events_unflushed_ = 0;
+   }
 diff --git a/src/xenia/hid/sdl/sdl_input_driver.h b/src/xenia/hid/sdl/sdl_input_driver.h
 index 4d1c6d3..d0fdc3b 100644
 --- a/src/xenia/hid/sdl/sdl_input_driver.h

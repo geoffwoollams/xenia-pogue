@@ -4,7 +4,7 @@
 # our logo.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-read -r url commit < <(grep -v '^#' upstream.txt)
+read -r url commit < <(grep xenia-edge.git upstream.txt)
 src=build/xenia-edge
 if [ ! -d $src/.git ]; then
     mkdir -p $src
@@ -22,6 +22,18 @@ for p in patches/*.patch; do
     echo "== $p"
     git -C $src apply --whitespace=nowarn "$PWD/$p"
 done
+
+# pogue-overlay: a commit, or "folder" for one beside this one (POGUE_OVERLAY names another)
+read -r url commit < <(grep pogue-overlay upstream.txt | grep -v '^#')
+if [ "$commit" = folder ]; then
+    # only files that changed, so that what is built from the others stays
+    mkdir -p build/pogue-overlay
+    rsync -a --delete --exclude=/build --exclude=/core/target --exclude=/dist --exclude=.git "${POGUE_OVERLAY:-$url}/" build/pogue-overlay/
+else
+    [ -d build/pogue-overlay/.git ] || { rm -rf build/pogue-overlay; git init -q build/pogue-overlay; }
+    git -C build/pogue-overlay fetch -q --depth 1 "$url" "$commit"
+    git -C build/pogue-overlay checkout -q --force "$commit"
+fi
 
 get() { # <url> <sha256> <file>
     [ -f "$3" ] && echo "$2  $3" | sha256sum -c --quiet 2>/dev/null && return

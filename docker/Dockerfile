@@ -14,3 +14,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     libfontconfig1-dev liblz4-dev \
  && pip3 install --no-cache-dir cmake==3.31.6 && rm -rf /var/lib/apt/lists/*
 ENV CC=clang-21 CXX=clang++-21
+
+# Rust, for pogue-overlay
+ARG RUST=1.97.1
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
+ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang-21
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain $RUST && chmod -R a+rX /opt

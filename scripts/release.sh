@@ -15,7 +15,7 @@ cp dist/xenia-pogue LICENSE COPYING NOTICE "$work/xenia-pogue/"
 scripts/licences.sh "$tag" > "$work/xenia-pogue/THIRD-PARTY"
 # the source of the LGPL parts, as they are built here
 tar -C build/xenia-edge/third_party --exclude=.git --exclude=FFmpeg/tests --owner=0 --group=0 --mtime=@0 --sort=name \
-    -cJf "$out/lgpl-sources.tar.xz" FFmpeg ffmpeg-xenia mspack
+    -cJf "$out/lgpl-sources.tar.xz" FFmpeg ffmpeg-xenia mspack -C "$PWD/build" --exclude=pogue-overlay/build pogue-overlay
 tar -C "$work/xenia-pogue" --owner=0 --group=0 --mtime=@0 --sort=name -cJf "$out/xenia-pogue-x86_64.tar.xz" .
 {
     sed -n '1,/^# ---- entries/p' downloads_xenia.txt

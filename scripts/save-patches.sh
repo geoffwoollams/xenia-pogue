@@ -7,7 +7,9 @@ save() { # <patch> <path>...
 }
 save 01-build.patch CMakeLists.txt third_party/CMakeLists.txt src/xenia/CMakeLists.txt 'src/xenia/*/CMakeLists.txt'
 save 02-input.patch 'src/xenia/hid/*.cc' 'src/xenia/hid/*.h'
-save 03-quiet.patch src/xenia/base src/xenia/cpu src/xenia/helper src/xenia/gpu/vulkan/vulkan_graphics_system.cc src/xenia/ui/vulkan src/xenia/kernel/xboxkrnl src/xenia/emulator.cc src/xenia/emulator.h
+save 07-pause.patch src/xenia/kernel/guest_scheduler.cc src/xenia/base/clock.cc src/xenia/base/clock.h src/xenia/gpu/graphics_system.cc src/xenia/apu/sdl
+save 08-title-bar.patch src/xenia/ui/presenter.cc src/xenia/ui/presenter.h
+save 03-quiet.patch src/xenia/base ':!src/xenia/base/clock.*' src/xenia/cpu src/xenia/helper src/xenia/gpu/vulkan/vulkan_graphics_system.cc src/xenia/ui/vulkan src/xenia/kernel/xboxkrnl src/xenia/emulator.cc src/xenia/emulator.h
 save 06-resolution.patch src/xenia/gpu/vulkan/vulkan_command_processor.cc
 save 04-chosen-patches.patch 'src/xenia/patcher/*.cc'
 save 05-no-internet.patch 'src/xenia/kernel/xam/*.cc' src/xenia/kernel/xsocket.cc
