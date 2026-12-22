@@ -60,9 +60,10 @@ https://github.com/geoffwoollams/xenia-pogue"** must be kept in every copy, modi
 says where.
 
 A release has the licences of the
-libraries in it in `THIRD-PARTY`.
+libraries in it in `THIRD-PARTY`, and the source of those under the LGPL (FFmpeg and mspack) beside it.
 
-The game patches have no licence, so they are neither in this repository nor in its releases.
+The game patches have no licence, so they are neither in this repository nor in its releases. xenia-edge's patch for the
+console's dashboard is left out too, since it holds a script of Microsoft's.
 
-It has nothing of Microsoft's in it, and no games. Xbox 360 is a trademark of Microsoft, which has no part in this
+It has no system software, fonts or programs of Microsoft's in it, and no games. Xbox 360 is a trademark of Microsoft, which has no part in this
 project.

@@ -42,6 +42,9 @@ get https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/3fcd764d766315
 mkdir -p $repos/game-patches/patches $repos/xstorage
 echo "Pogue downloads game patches itself" > $repos/game-patches/patches/README
 echo '{"url":"","titles":{}}' > $repos/xstorage/xstorage.json
+# xenia-edge's own patch is for the console's dashboard, and holds a script of Microsoft's
+rm -f $src/assets/patches/*
+echo "None are built in" > $src/assets/patches/README
 # The picture of a profile without one
 rm -f $src/assets/icon/*.png
 cp icons/*.png $src/assets/icon/

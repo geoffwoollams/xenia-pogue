@@ -19,6 +19,7 @@ H
 cmp -s $out/version.h.new $out/version.h || cp $out/version.h.new $out/version.h
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD" -w "$PWD" xenia-pogue-build bash -euo pipefail -c "
     cmake -S build/xenia-edge -B $out -G Ninja -DCMAKE_BUILD_TYPE=Release -DXENIA_ENABLE_LTO=$lto \
+        -DCMAKE_C_FLAGS=-ffile-prefix-map=$PWD/= -DCMAKE_CXX_FLAGS=-ffile-prefix-map=$PWD/= \
         -DXENIA_POGUE_SRC=$PWD/src -DXENIA_POGUE_VERSION=$version > $out/cmake.log 2>&1 || { tail -40 $out/cmake.log; exit 1; }
     ninja -C $out -k 0 xenia-pogue
     llvm-strip-21 -o dist/xenia-pogue $out/bin/Linux/xenia-pogue"

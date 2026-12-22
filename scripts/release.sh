@@ -12,18 +12,10 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$out" "$work/xenia-pogue"
 cp dist/xenia-pogue LICENSE COPYING NOTICE "$work/xenia-pogue/"
-# the licences of what is linked into it (Boost's context library has asio's; microprofile and stb are in the public domain)
-for d in asio capstone cxxopts date disruptorplus FFmpeg FidelityFX-CAS FidelityFX-FSR fmt fxaa glslang \
-         half imgui mbedtls mspack pugixml rapidjson SDL3 snappy SPIRV-Headers SPIRV-Tools stb tomlplusplus \
-         utfcpp Vulkan-Headers VulkanMemoryAllocator xbyak xxhash zarchive zlib-ng zstd; do
-    for f in build/xenia-edge/third_party/$d/{LICENSE,LICENSE.txt,LICENSE.md,LICENSE.TXT,LICENSE_1_0.txt,COPYING,COPYING.LGPLv2.1,COPYING.LIB,license.txt}; do
-        [ -f "$f" ] && printf '\n======== %s: %s\n\n' "$d" "${f##*/}" && cat "$f"
-    done
-done > "$work/xenia-pogue/THIRD-PARTY" || true
-{ printf '\n======== lz4: copyright\n\n'; docker run --rm xenia-pogue-build cat /usr/share/doc/liblz4-dev/copyright; } >> "$work/xenia-pogue/THIRD-PARTY"
-echo "
-FFmpeg and mspack are under the LGPL: https://github.com/geoffwoollams/xenia-pogue at $tag has everything to build this
-program again with other versions of them (README.md, Building)." >> "$work/xenia-pogue/THIRD-PARTY"
+scripts/licences.sh "$tag" > "$work/xenia-pogue/THIRD-PARTY"
+# the source of the LGPL parts, as they are built here
+tar -C build/xenia-edge/third_party --exclude=.git --exclude=FFmpeg/tests --owner=0 --group=0 --mtime=@0 --sort=name \
+    -cJf "$out/lgpl-sources.tar.xz" FFmpeg ffmpeg-xenia mspack
 tar -C "$work/xenia-pogue" --owner=0 --group=0 --mtime=@0 --sort=name -cJf "$out/xenia-pogue-x86_64.tar.xz" .
 {
     sed -n '1,/^# ---- entries/p' downloads_xenia.txt
@@ -32,5 +24,5 @@ tar -C "$work/xenia-pogue" --owner=0 --group=0 --mtime=@0 --sort=name -cJf "$out
     grep '^patches ' downloads_xenia.txt
 } > "$work/list"
 cp "$work/list" downloads_xenia.txt
-(cd "$out" && sha256sum -- *.tar.xz > SHA256SUMS)
+(cd "$out" && sha256sum -- *.tar.xz > SHA256SUMS && sha256sum -c --quiet SHA256SUMS)
 ls -l "$out"
