@@ -33,30 +33,8 @@ xenia-pogue launch PATH                  # shows the game, returns when it ends
 `PATH` is a disc image (`.iso`, `.zar`), a folder with a `default.xex` in it, a Games on Demand or Xbox Live Arcade
 package. `info` also takes a folder with any of those somewhere inside, and gives each game's own `path` for `launch`. F11 or Alt+Enter goes in and out of full screen.
 
-The launcher gives the title bar and the menu the game's picture, a logo, a colour and a language with pogue-overlay's
-`POGUE_OVERLAY_*` variables.
-
 Saves, profiles, shader caches and `log.txt` live in `~/.local/share/xenia-pogue/`, or in the folder `XENIA_POGUE_DATA`
 names. Game patches are read from `patches/` there.
-
-## How Pogue uses it
-
-Pogue downloads what [`downloads_xenia.txt`](downloads_xenia.txt) lists: this program, and the
-[game patches](https://github.com/xenia-canary/game-patches) from their authors' own repository. The file has the same
-format as wine-pogue's `downloads.txt`.
-
-When a disc image or a game folder is dropped on Pogue, `info` says what it is and `patches` what can be changed in it.
-To play, Pogue runs `launch` and waits for it to return.
-
-## Building it
-
-```
-scripts/build.sh            # both programs, in containers without a network; x86_64 or aarch64 for one, --fast without link-time optimisation
-scripts/prepare.sh          # build/xenia-edge afresh: upstream/xenia-edge with patches/ over it
-scripts/save-patches.sh     # changes made there, back into patches/
-scripts/update-source.sh xenia-edge <commit>    # a newer xenia-edge; --check compares upstream/ with upstream.txt
-scripts/release.sh <tag>    # everything a release publishes, into dist/<tag>/
-```
 
 ## Licences
 
