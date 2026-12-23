@@ -21,7 +21,7 @@ echo "None are built in" > "$new/assets/patches/README"
 repos=$new/build/data_repos
 mkdir -p "$repos/game-patches/patches" "$repos/xstorage"
 cp -r upstream/SDL_GameControllerDB "$repos/"
-# Game patches have no licence, so none are built in: Pogue downloads them from their own repository
+# No game patches are built in: Pogue downloads them from their own repository
 echo "Pogue downloads game patches itself" > "$repos/game-patches/patches/README"
 echo '{"url":"","titles":{}}' > "$repos/xstorage/xstorage.json"
 # only files that changed, so that what is built from the others stays

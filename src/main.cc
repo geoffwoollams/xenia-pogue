@@ -1,5 +1,4 @@
-// xenia-pogue: xenia-edge with no interface of its own, for Pogue to run Xbox 360 games with. DESIGN.md says why it is
-// the way it is.
+// xenia-pogue: xenia-edge with no interface of its own, for Pogue to run Xbox 360 games with.
 
 #include <signal.h>
 

@@ -13,7 +13,7 @@ echo "What is in xenia-pogue besides its own code (COPYING, NOTICE) and xenia-ed
 
 FFmpeg and mspack are under the LGPL 2.1, and pogue-overlay under the LGPL 3. Their source is lgpl-sources.tar.xz in the same release, and
 https://github.com/geoffwoollams/xenia-pogue at $1 has everything to build this program again with other versions of
-them (DESIGN.md, Building).
+them (README.md, Building it).
 
 microprofile, stb and Boost's context library's assembly have no file of their own here: the first two are in the public
 domain, and the last has the Boost Software License, as asio has. The console's fonts are not in the program."

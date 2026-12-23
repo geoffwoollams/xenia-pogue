@@ -2,7 +2,7 @@
 
 <h1 align="center">xenia-pogue</h1>
 
-<p align="center"><i>Xbox 360 games, no emulator in sight.</i></p>
+<p align="center"><i>Xbox 360 games for Pogue.</i></p>
 
 Runs Xbox 360 games for [Pogue](https://github.com/geoffwoollams/pogue). It is
 [xenia-edge](https://github.com/has207/xenia-edge) without its interface: no menus, launcher or settings window. The game
@@ -14,8 +14,6 @@ reaches the top.
 
 It is one program of about 28 MB (8 MB to download) for 64-bit Linux (glibc 2.35 or later), and needs a graphics card with Vulkan.
 There is one for x86_64 and one for ARM64. The ARM64 one has only been tried under emulation so far, not on an ARM computer.
-
-[DESIGN.md](DESIGN.md) explains how it all works and why.
 
 ## Using it
 
@@ -50,6 +48,16 @@ format as wine-pogue's `downloads.txt`.
 When a disc image or a game folder is dropped on Pogue, `info` says what it is and `patches` what can be changed in it.
 To play, Pogue runs `launch` and waits for it to return.
 
+## Building it
+
+```
+scripts/build.sh            # both programs, in containers without a network; x86_64 or aarch64 for one, --fast without link-time optimisation
+scripts/prepare.sh          # build/xenia-edge afresh: upstream/xenia-edge with patches/ over it
+scripts/save-patches.sh     # changes made there, back into patches/
+scripts/update-source.sh xenia-edge <commit>    # a newer xenia-edge; --check compares upstream/ with upstream.txt
+scripts/release.sh <tag>    # everything a release publishes, into dist/<tag>/
+```
+
 ## Licences
 
 xenia-pogue's own work is under the GPL 3.0 or later ([COPYING](COPYING)), and so is the program as a whole. Xenia and
@@ -63,8 +71,5 @@ A release has the licences of the
 libraries in it in `THIRD-PARTY`, and the source of those under the LGPL (FFmpeg, mspack and pogue-overlay) beside it.
 [`upstream/`](upstream.txt) has the source of xenia-edge and the libraries, each with its own licence.
 
-The game patches have no licence, so they are neither in this repository nor in its releases. xenia-edge's patch for the
-console's dashboard is left out too, since it holds a script of Microsoft's.
-
-It has no system software, fonts or programs of Microsoft's in it, and no games. Xbox 360 is a trademark of Microsoft, which has no part in this
+Xbox 360 is a trademark of Microsoft, which has no part in this
 project.
