@@ -20,19 +20,92 @@ index 59d5bc0f9b..e209d513d7 100644
      XELOGI("XamSwapDisc: GetNewDiscPath returned path {}.",
             xe::strip_pii(xe::path_to_utf8(new_disc_path)));
  
+diff --git a/src/xenia/kernel/xam/xam_module.cc b/src/xenia/kernel/xam/xam_module.cc
+index 55b19cee84..b244c0624c 100644
+--- a/src/xenia/kernel/xam/xam_module.cc
++++ b/src/xenia/kernel/xam/xam_module.cc
+@@ -86,22 +86,10 @@ std::shared_ptr<net::XNet> XamModule::xnet() {
+       xnet_ = CreateXNet(kernel_state_, system_link_port_);
+       if (xnet_) {
+         online = xnet_->SetOnline(LiveProfileSignedIn(kernel_state_));
+-        net::LivePresence::Handlers handlers;
+-        handlers.presence = [this](const net::presence::User& user,
+-                                   bool online) {
+-          UpdateFriend(kernel_state_, live_users_, user, online);
+-        };
+-        handlers.invite = [this](const net::presence::Invite& invite) {
+-          ReceiveFriendInvite(kernel_state_, invite);
+-        };
+-        handlers.answer = [this](const net::presence::Answer& answer) {
+-          ReceiveInviteAnswer(kernel_state_, answer);
+-        };
+-        auto presence = std::make_shared<net::LivePresence>(handlers);
+-        xnet_->AddService(presence);
++        // Nobody's presence is told to the network: it would be all the time,
++        // whether or not the title is played with others.
+         const auto& keys = xnet_->broadcast_keys();
+         std::lock_guard presence_lock(presence_mutex_);
+-        live_presence_ = std::move(presence);
+         title_keys_ = {keys.authentication, keys.cipher};
+         started = true;
+       }
 diff --git a/src/xenia/kernel/xam/xam_net.cc b/src/xenia/kernel/xam/xam_net.cc
-index 9473437c2c..823df7f6ee 100644
+index 9473437c2c..554483ce73 100644
 --- a/src/xenia/kernel/xam/xam_net.cc
 +++ b/src/xenia/kernel/xam/xam_net.cc
-@@ -958,7 +958,7 @@ dword_result_t NetDll_XNetDnsLookup_entry(dword_t caller, lpstring_t host,
+@@ -928,51 +928,13 @@ dword_result_t NetDll_XnpEthernetInterceptXmit_entry(dword_t caller,
+ }
+ DECLARE_XAM_EXPORT1(NetDll_XnpEthernetInterceptXmit, kNetworking, kImplemented);
+ 
+-// Fills |dns| with the IPv4 addresses |host| resolves to.
+-static void ResolveDnsHost(const std::string& host, XNDNS* dns) {
+-  asio::error_code ec;
+-  asio::io_context io;
+-  asio::ip::tcp::resolver resolver(io);
+-  auto results = resolver.resolve(host, "", ec);
+-  if (ec) {
+-    return;
+-  }
+-  for (const auto& entry : results) {
+-    if (dns->cina >= xe::countof(dns->aina)) {
+-      break;
+-    }
+-    auto address = entry.endpoint().address();
+-    if (address.is_v4()) {
+-      dns->aina[dns->cina].s_addr = htonl(address.to_v4().to_uint());
+-      dns->cina = dns->cina + 1;
+-    }
+-  }
+-  if (dns->cina) {
+-    dns->status = 0;
+-  }
+-}
+-
++// No name is looked up, as what has one isn't on the local network.
+ dword_result_t NetDll_XNetDnsLookup_entry(dword_t caller, lpstring_t host,
+                                           dword_t event_handle,
+                                           lpdword_t pdns) {
    if (pdns) {
      XNDNS result = {};
      result.status = int32_t(X_WSAError::X_WSAHOST_NOT_FOUND);
 -    if (host) {
-+    if (host && XNetEnabled()) {
-       const std::string name(host.value());
-       // A lookup blocks for as long as the resolver takes.
-       kernel_state()->RunBlockingIo(
+-      const std::string name(host.value());
+-      // A lookup blocks for as long as the resolver takes.
+-      kernel_state()->RunBlockingIo(
+-          [&name, &result]() {
+-            // Nothing may throw out of here, as the wait ends only once this
+-            // returns.
+-            try {
+-              ResolveDnsHost(name, &result);
+-            } catch (...) {
+-            }
+-          },
+-          GuestScheduler::BlockingCallClass::kConcurrent);
+-      XELOGD("XNetDnsLookup({}) = {} addresses", name, uint32_t(result.cina));
+-    }
+     auto dns_guest = kernel_memory()->SystemHeapAlloc(sizeof(XNDNS));
+     std::memcpy(kernel_memory()->TranslateVirtual(dns_guest), &result,
+                 sizeof(XNDNS));
 diff --git a/src/xenia/kernel/xam/xam_ui.cc b/src/xenia/kernel/xam/xam_ui.cc
 index 3e8c6beef9..e30c4c4e5e 100644
 --- a/src/xenia/kernel/xam/xam_ui.cc
@@ -318,22 +391,23 @@ index dea185f0f4..98361446de 100644
      if (!server) {
        XELOGW("Title servers: {} has no IPv4 address", host);
 diff --git a/src/xenia/kernel/xsocket.cc b/src/xenia/kernel/xsocket.cc
-index 1b30240863..74f5c084ea 100644
+index 1b30240863..19b33b5ab4 100644
 --- a/src/xenia/kernel/xsocket.cc
 +++ b/src/xenia/kernel/xsocket.cc
-@@ -1098,6 +1098,11 @@ void XSocket::RunCooperatively(asio::error_code& ec, RetryMode mode,
+@@ -1098,6 +1098,12 @@ void XSocket::RunCooperatively(asio::error_code& ec, RetryMode mode,
    }
  }
  
-+// With the network off, a game's own sockets only reach this computer.
++// Titles reach other consoles through XNet. Their sockets outside it, which
++// they have with the network off, only reach this computer.
 +static bool OutOfReach(const asio::ip::address_v4& address) {
-+  return !xam::XNetEnabled() && !address.is_loopback();
++  return !address.is_loopback();
 +}
 +
  X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
    auto* addr_in = reinterpret_cast<N_XSOCKADDR_IN*>(name);
    uint32_t address = addr_in->sin_addr;
-@@ -1133,6 +1138,10 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
+@@ -1133,6 +1139,10 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
  
    asio::ip::address_v4 addr(address);
    uint16_t port = addr_in->sin_port;
@@ -344,7 +418,7 @@ index 1b30240863..74f5c084ea 100644
  
    asio::error_code ec;
  
-@@ -1277,6 +1286,10 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
+@@ -1277,6 +1287,10 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
  
    asio::ip::address_v4 addr(name->sin_addr);
    uint16_t port = name->sin_port;
@@ -355,7 +429,7 @@ index 1b30240863..74f5c084ea 100644
  
    // Reject duplicate active binds (Xbox 360 behaviour).  SO_REUSEADDR is set
    // on stream sockets for TIME_WAIT reclaiming but games expect a second bind
-@@ -1634,6 +1647,10 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
+@@ -1634,6 +1648,10 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
      if (to) {
        asio::ip::address_v4 addr(to->sin_addr);
        uint16_t port = to->sin_port;

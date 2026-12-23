@@ -1,0 +1,48 @@
+#!/bin/bash
+# Tests that need no game, display or graphics card, of what scripts/build.sh --fast x86_64 made. A few seconds.
+set -u
+cd "$(dirname "$0")/.." || exit 1
+bin=build/fast/bin/Linux failed=0
+bad() { echo "FAILED: $*"; failed=1; }
+
+# In a network of its own, with a cable's interface and a VPN's
+unshare --map-current-user --keep-caps -n bash -c '
+    ip link set lo up
+    ip link add cable type veth peer name other; ip addr add 10.9.0.1/24 dev cable
+    ip link add wg0 type veth peer name far; ip addr add 10.8.0.1/24 dev wg0
+    for each in cable other wg0 far; do ip link set $each up; done
+    exec timeout 60 "$1"' - "$bin/xenia-pogue-network-test" || bad "the network"
+
+# Two networks joined by a link that has no broadcasts and carries 1280 bytes at once. Only one side is given the other's address,
+# where there are two consoles
+unshare --map-current-user --keep-caps -n bash -c '
+    export LAN_TEST_TAILSCALE=/nonexistent
+    unshare -n sleep 60 & far=$!
+    trap "kill $far" EXIT
+    until [ "$(readlink /proc/$far/ns/net)" != "$(readlink /proc/$$/ns/net)" ]; do sleep 0.05; done
+    ip link add dev wire type veth peer name wire netns $far
+    away() { nsenter -t $far -n "$@"; }
+    ip addr add 10.7.0.1/32 dev wire; ip link set wire mtu 1280 up; ip link set lo up; ip route add 10.7.0.2 dev wire src 10.7.0.1
+    away ip addr add 10.7.0.2/32 dev wire; away ip link set wire mtu 1280 up; away ip link set lo up
+    away ip route add 10.7.0.1 dev wire src 10.7.0.2
+    away "$1" once 4 & once=$!
+    sleep 1; "$1" once 5 10.7.0.2
+    wait $once; once=$?
+    away "$1" ask 10.7.0.1 & ask=$!
+    away "$1" meet 2 2 & other=$!
+    away "$1" meet 3 2 & third=$!
+    "$1" meet 1 2 10.7.0.2; one=$?
+    wait $other; two=$?
+    wait $third; two=$((two | $?))
+    # (once the consoles have gone there is nobody to answer)
+    wait $ask; asked=$?
+    exit $((one | two | asked << 1 | once << 2))' - "$PWD/$bin/xenia-pogue-network-test" || bad "a network without broadcasts ($?)"
+
+"$bin/xenia-pogue" launch /nonexistent --set system_link=maybe > /dev/null 2>&1; [ $? = 2 ] || bad "a setting that isn't on or off"
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+for value in on off; do
+    XENIA_POGUE_DATA=$work "$bin/xenia-pogue" launch /nonexistent --set system_link=$value > /dev/null 2>&1
+    [ $? = 1 ] || bad "system_link=$value"
+done
+[ $failed = 0 ] && echo "all passed"
+exit $failed

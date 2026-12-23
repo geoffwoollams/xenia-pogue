@@ -98,6 +98,9 @@ void Menu::Update() {
       on_action(action);
     }
   }
+  if (on_update) {
+    on_update();
+  }
   if (!presenter_ || !drawer_) {
     return;
   }

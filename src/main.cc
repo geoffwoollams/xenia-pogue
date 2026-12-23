@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "finder.h"
 #include "games.h"
 #include "menu.h"
 #include "processor.h"
@@ -43,6 +44,7 @@
 #include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_state.h"
+#include "xenia/net/packet_transport.h"
 #include "xenia/ui/graphics_provider.h"
 #include "xenia/ui/imgui_drawer.h"
 #include "xenia/ui/immediate_drawer.h"
@@ -53,6 +55,9 @@ namespace fs = std::filesystem;
 namespace pogue {
 
 namespace {
+
+// How long linked consoles may say nothing in the middle of a match, in milliseconds
+constexpr uint64_t kLongestQuiet = 30000;
 
 constexpr char kUsage[] =
     "xenia-pogue runs Xbox 360 games for Pogue.\n"
@@ -66,7 +71,7 @@ constexpr char kUsage[] =
     "      --patch NAME         turns a patch on\n"
     "      --player DEVICE=N    gives a controller's id, or keyboard, to player N; the rest are player 1's\n"
     "      --windowed           starts in a window rather than fullscreen\n"
-    "      --set NAME=VALUE     one of xenia's own settings\n"
+    "      --set NAME=VALUE     system_link=off, lan_peers=ADDRESS,ADDRESS or one of xenia's own settings\n"
     "  xenia-pogue version\n";
 
 struct Launch {
@@ -75,6 +80,7 @@ struct Launch {
   std::vector<fs::path> discs;
   std::string patches;
   std::string players;
+  std::string lan_peers;
   std::vector<std::string> settings;
   bool windowed = false;
 };
@@ -88,8 +94,10 @@ void ApplySettings(const std::vector<std::string>& more) {
       "xenia-pogue",
       "--log_file=" + (data / "log.txt").string(),
       "--log_to_stdout=false",
-      // No looking for other players on the network, and no word of shaders being made
-      "--network_transport=off",
+      // System Link, straight to the others
+      "--network_transport=tunnel",
+      "--network_live_local_only=true",
+      // No word of shaders being made
       "--shader_status_overlay=false",
       // Twice the console's resolution where the graphics card is up to it
       "--draw_resolution_scale_x=0",
@@ -150,6 +158,7 @@ class Game {
       menu_->SetTitle(name);
     }
     menu_->on_action = [this](const PogueOverlayAction& action) { DoAction(action); };
+    menu_->on_update = [this] { Pause(); };
     GameWindow::SetApp(name.c_str(), "pogue", launch_.windowed, menu_.get());
     if (!SDL_Init(SDL_INIT_VIDEO)) {
       PrintError(fmt::format("no window could be opened: {}", SDL_GetError()));
@@ -258,14 +267,8 @@ class Game {
         }
         break;
       case POGUE_OVERLAY_SET_PAUSED:
-        xe::Clock::SetGuestPaused(action.a);
-        if (action.a && input) {
-          const auto lock = input->lock();
-          for (uint32_t player = 0; player < xe::XUserMaxUserCount; ++player) {
-            xe::hid::X_INPUT_VIBRATION still = {};
-            input->SetState(player, &still);
-          }
-        }
+        menu_pauses_ = action.a;
+        Pause();
         break;
       case POGUE_OVERLAY_SET_VOLUME:
         xe::apu::SetVolume(uint32_t(action.a));
@@ -281,6 +284,30 @@ class Game {
         break;
       default:
         break;
+    }
+  }
+
+  // The menu pauses the game, but not one played with other consoles, which don't wait. A match may be quiet for a while, as
+  // between two maps, and it may start or end while the menu is open
+  void Pause() {
+    const bool linked = xe::net::secure::TalkingToOthers(kLongestQuiet);
+    if (linked != linked_) {
+      linked_ = linked;
+      XELOGI("System Link: {} other consoles", linked ? "playing with" : "no longer playing with");
+    }
+    const bool pause = menu_pauses_ && !linked;
+    if (pause == paused_) {
+      return;
+    }
+    paused_ = pause;
+    xe::Clock::SetGuestPaused(pause);
+    xe::hid::InputSystem* input = emulator_->input_system();
+    if (pause && input) {
+      const auto lock = input->lock();
+      for (uint32_t player = 0; player < xe::XUserMaxUserCount; ++player) {
+        xe::hid::X_INPUT_VIBRATION still = {};
+        input->SetState(player, &still);
+      }
     }
   }
 
@@ -417,6 +444,9 @@ class Game {
   std::string name_;
   bool volume_kept_ = true;
   bool blocked_ = false;
+  bool menu_pauses_ = false;
+  bool paused_ = false;
+  bool linked_ = false;
   std::unique_ptr<Menu> menu_;
   std::unique_ptr<AppContext> context_;
   std::unique_ptr<xe::Emulator> emulator_;
@@ -494,6 +524,13 @@ int Main(std::vector<std::string> args) {
       launch.patches += value + "\x1F";
     } else if (arg == "--player") {
       launch.players += value + ";";
+    } else if (arg == "--set" && value.starts_with("system_link=")) {
+      if (value != "system_link=on" && value != "system_link=off") {
+        return usage();
+      }
+      launch.settings.push_back(value.ends_with("on") ? "network_transport=tunnel" : "network_transport=off");
+    } else if (arg == "--set" && value.starts_with("lan_peers=")) {
+      launch.lan_peers = value.substr(value.find('=') + 1);
     } else if (arg == "--set") {
       launch.settings.push_back(value);
     } else if (arg == "--icons") {
@@ -509,6 +546,7 @@ int Main(std::vector<std::string> args) {
     launch.settings.push_back("enabled_patches=" + launch.patches);
   }
   ApplySettings(launch.settings);
+  xe::net::secure::SetPeerFinder(MakeFinder(launch.lan_peers));
 
   if (command == "info" && rest.size() == 1) {
     return PrintGames(rest[0], icons);

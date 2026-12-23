@@ -4,6 +4,8 @@ add_subdirectory(${POGUE_OVERLAY} ${CMAKE_BINARY_DIR}/pogue-overlay)
 
 add_executable(xenia-pogue
   ${CMAKE_CURRENT_LIST_DIR}/main.cc
+  ${CMAKE_CURRENT_LIST_DIR}/finder.cc
+  ${CMAKE_CURRENT_LIST_DIR}/peers.c
   ${CMAKE_CURRENT_LIST_DIR}/games.cc
   ${CMAKE_CURRENT_LIST_DIR}/menu.cc
   ${CMAKE_CURRENT_LIST_DIR}/window.cc
@@ -23,3 +25,9 @@ else()
 endif()
 target_link_options(xenia-pogue PRIVATE -static-libstdc++ -Wl,--gc-sections)
 xe_target_defaults(xenia-pogue)
+
+add_executable(xenia-pogue-network-test EXCLUDE_FROM_ALL ${CMAKE_CURRENT_LIST_DIR}/../tests/network.cc
+  ${CMAKE_CURRENT_LIST_DIR}/finder.cc ${CMAKE_CURRENT_LIST_DIR}/peers.c)
+target_include_directories(xenia-pogue-network-test PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+target_link_libraries(xenia-pogue-network-test PRIVATE xenia-net xenia-base asio fmt mbedtls)
+xe_target_defaults(xenia-pogue-network-test)

@@ -27,7 +27,7 @@ xenia-pogue launch PATH                  # shows the game, returns when it ends
     --patch NAME         turns a patch on; once for each
     --player DEVICE=N    gives a controller's id, or keyboard, to player N; the rest are player 1's
     --windowed           starts in a window rather than full screen
-    --set NAME=VALUE     one of xenia's own settings
+    --set NAME=VALUE     system_link=off, lan_peers=ADDRESS,ADDRESS or one of xenia's own settings
 ```
 
 `PATH` is a disc image (`.iso`, `.zar`), a folder with a `default.xex` in it, a Games on Demand or Xbox Live Arcade
@@ -35,6 +35,13 @@ package. `info` also takes a folder with any of those somewhere inside, and give
 
 Saves, profiles, shader caches and `log.txt` live in `~/.local/share/xenia-pogue/`, or in the folder `XENIA_POGUE_DATA`
 names. Game patches are read from `patches/` there.
+
+## Playing with others
+
+Games with System Link find other computers by themselves on a local network and over a VPN such as Tailscale: start the game on
+each, and choose System Link in its menu. If one isn't found, `--set lan_peers=` takes its address or name, or several with commas
+between them; naming it on one of the two is enough. In a match the game goes on while the menu is open. A firewall has to let UDP
+ports 36020 to 36036 in. `--set system_link=off` turns it off.
 
 ## Licences
 

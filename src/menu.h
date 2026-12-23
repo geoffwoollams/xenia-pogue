@@ -39,6 +39,8 @@ class Menu final : public xe::ui::UIDrawer {
   int NextUpdate();
   // What there is to do besides the window's own
   std::function<void(const PogueOverlayAction&)> on_action;
+  // Every Update, a tenth of a second apart at most
+  std::function<void()> on_update;
 
   // Null before either goes
   void SetPresenter(xe::ui::Presenter* presenter, xe::ui::ImmediateDrawer* drawer);
