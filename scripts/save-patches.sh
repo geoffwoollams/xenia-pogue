@@ -23,6 +23,7 @@ save 06-resolution.patch src/xenia/gpu/vulkan/vulkan_command_processor.cc
 save 04-chosen-patches.patch 'src/xenia/patcher/*.cc'
 save 05-no-internet.patch 'src/xenia/kernel/xam/*.cc' src/xenia/kernel/xsocket.cc
 save 09-system-link.patch 'src/xenia/net/*.cc' 'src/xenia/net/*.h'
+save 10-framebuffers.patch src/xenia/gpu/vulkan/vulkan_render_target_cache.cc src/xenia/gpu/vulkan/vulkan_render_target_cache.h
 # nothing left out
 left=$(comm -23 <(changes --name-only | sort) <(sed -n 's|^diff --git a/.* b/||p' patches/*.patch | sort))
 [ -z "$left" ] || { echo "in no patch: $left" >&2; exit 1; }

@@ -1,0 +1,31 @@
+diff --git a/src/xenia/gpu/vulkan/vulkan_render_target_cache.cc b/src/xenia/gpu/vulkan/vulkan_render_target_cache.cc
+index 56252bc6ec..2093e3303e 100644
+--- a/src/xenia/gpu/vulkan/vulkan_render_target_cache.cc
++++ b/src/xenia/gpu/vulkan/vulkan_render_target_cache.cc
+@@ -3070,6 +3070,12 @@ VulkanRenderTargetCache::GetHostRenderTargetsFramebuffer(
+     key.color_3_base_tiles =
+         depth_and_color_render_targets[4]->key().base_tiles;
+   }
++  for (uint32_t i = 0; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
++    if (render_pass_key.depth_and_color_used & (uint32_t(1) << i)) {
++      key.next_periods |=
++          uint32_t(depth_and_color_render_targets[i]->key().next_period) << i;
++    }
++  }
+   auto it = framebuffers_.find(key);
+   if (it != framebuffers_.end()) {
+     return &it->second;
+diff --git a/src/xenia/gpu/vulkan/vulkan_render_target_cache.h b/src/xenia/gpu/vulkan/vulkan_render_target_cache.h
+index ebf2b5af01..494cc69849 100644
+--- a/src/xenia/gpu/vulkan/vulkan_render_target_cache.h
++++ b/src/xenia/gpu/vulkan/vulkan_render_target_cache.h
+@@ -572,6 +572,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
+     uint32_t color_3_base_tiles : xenos::kEdramBaseTilesBits;  // 90
+     // IsScaleNativeForPitch, which a learned class changes for a pitch.
+     uint32_t scale_native : 1;  // 91
++    // RenderTargetKey::next_period of depth (bit 0) and color (bits 1 to 4),
++    // render targets in different periods have the same base.
++    uint32_t next_periods : 1 + xenos::kMaxColorRenderTargets;  // 96
+ 
+     // Including all the padding, for a stable hash.
+     FramebufferKey() { Reset(); }
