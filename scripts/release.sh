@@ -8,19 +8,27 @@ tag=$1 out=dist/$1
 [ "$(git describe --tags --always --dirty)" = "$tag" ] || { echo "not a clean checkout of $tag" >&2; exit 1; }
 scripts/prepare.sh
 scripts/build.sh
+declare -A program=([x86_64]=dist/xenia-pogue [aarch64]=dist/xenia-pogue-aarch64) entry=([x86_64]=runtime [aarch64]=runtime/arm64)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$out" "$work/xenia-pogue"
-cp dist/xenia-pogue LICENSE COPYING NOTICE "$work/xenia-pogue/"
-scripts/licences.sh "$tag" > "$work/xenia-pogue/THIRD-PARTY"
+mkdir -p "$out"
+for arch in x86_64 aarch64; do
+    in=$work/$arch
+    mkdir "$in"
+    cp "${program[$arch]}" "$in/xenia-pogue"
+    cp LICENSE COPYING NOTICE "$in/"
+    scripts/licences.sh "$tag" $arch > "$in/THIRD-PARTY"
+    tar -C "$in" --owner=0 --group=0 --mtime=@0 --sort=name -cJf "$out/xenia-pogue-$arch.tar.xz" .
+done
 # the source of the LGPL parts, as they are built here
 tar -C upstream/xenia-edge/third_party --owner=0 --group=0 --mtime=@0 --sort=name \
     -cJf "$out/lgpl-sources.tar.xz" FFmpeg ffmpeg-xenia mspack -C "$PWD/upstream" pogue-overlay
-tar -C "$work/xenia-pogue" --owner=0 --group=0 --mtime=@0 --sort=name -cJf "$out/xenia-pogue-x86_64.tar.xz" .
 {
     sed -n '1,/^# ---- entries/p' downloads_xenia.txt
     echo
-    echo "runtime $tag $(sha256sum "$out/xenia-pogue-x86_64.tar.xz" | cut -d' ' -f1) 0 https://github.com/geoffwoollams/xenia-pogue/releases/download/$tag/xenia-pogue-x86_64.tar.xz"
+    for arch in x86_64 aarch64; do
+        echo "${entry[$arch]} $tag $(sha256sum "$out/xenia-pogue-$arch.tar.xz" | cut -d' ' -f1) 0 https://github.com/geoffwoollams/xenia-pogue/releases/download/$tag/xenia-pogue-$arch.tar.xz"
+    done
     grep '^patches ' downloads_xenia.txt
 } > "$work/list"
 cp "$work/list" downloads_xenia.txt

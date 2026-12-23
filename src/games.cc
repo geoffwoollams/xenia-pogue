@@ -11,11 +11,11 @@
 #include <map>
 #include <optional>
 
+#include "processor.h"
 #include "third_party/fmt/include/fmt/format.h"
 #include "third_party/rapidjson/include/rapidjson/prettywriter.h"
 #include "third_party/rapidjson/include/rapidjson/stringbuffer.h"
 #include "third_party/utfcpp/source/utf8.h"
-#include "xenia/base/platform_amd64.h"
 #include "xenia/base/string.h"
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
@@ -168,7 +168,7 @@ struct Program {
 };
 
 Program LoadProgram(const fs::path& path) {
-  xe::amd64::InitFeatureFlags();
+  host::InitFeatureFlags();
   const fs::path data = DataFolder();
   xe::Emulator emulator("", data, data / "content", data / "cache_host");
   if (XFAILED(emulator.Setup(nullptr, nullptr, false, nullptr, nullptr, nullptr)) ||

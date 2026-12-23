@@ -159,7 +159,7 @@ index b92bd93ab8..a176e40023 100644
 -  xe_embed_compressed_bundle(xenia-ui "${_xe_locale_stage}" locale)
 -endif()
 diff --git a/third_party/CMakeLists.txt b/third_party/CMakeLists.txt
-index 76527739b6..d21935c80a 100644
+index 76527739b6..0940f01a5b 100644
 --- a/third_party/CMakeLists.txt
 +++ b/third_party/CMakeLists.txt
 @@ -103,42 +103,6 @@ target_include_directories(cxxopts INTERFACE cxxopts/include)
@@ -205,7 +205,28 @@ index 76527739b6..d21935c80a 100644
  # ==============================================================================
  # fmt
  # ==============================================================================
-@@ -459,87 +423,6 @@ add_library(imgui STATIC
+@@ -175,6 +139,10 @@ if(WIN32 AND CMAKE_CROSSCOMPILING AND XE_TARGET_AARCH64
+     AND CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
+   set(_xe_use_host_shader_cc TRUE)
+ endif()
++# (xenia-pogue's build names the one its x86_64 build made)
++if(XENIA_HOST_SHADER_CC)
++  set(_xe_use_host_shader_cc TRUE)
++endif()
+ 
+ if(NOT _xe_use_host_shader_cc)
+ 
+@@ -419,6 +387,9 @@ if(MSVC)
+   target_compile_options(xenia-shader-cc PRIVATE /EHsc)
+ endif()
+ 
++elseif(XENIA_HOST_SHADER_CC)
++add_executable(xenia-shader-cc IMPORTED GLOBAL)
++set_target_properties(xenia-shader-cc PROPERTIES IMPORTED_LOCATION "${XENIA_HOST_SHADER_CC}")
+ else()  # _xe_use_host_shader_cc: x64→ARM64 cross-compile, use native build's binary
+ 
+ # Native x64 build lives at <repo>/build/ (xenia-build.py: get_build_dir(None)).
+@@ -459,87 +430,6 @@ add_library(imgui STATIC
  )
  target_include_directories(imgui PUBLIC imgui PRIVATE stb)
  
@@ -293,7 +314,7 @@ index 76527739b6..d21935c80a 100644
  # ==============================================================================
  # mbedtls (modules chosen in mbedtls-xenia/xenia_mbedtls_config.h)
  # ==============================================================================
-@@ -614,20 +497,6 @@ add_library(pugixml STATIC
+@@ -614,20 +504,6 @@ add_library(pugixml STATIC
  )
  target_include_directories(pugixml PUBLIC pugixml/src)
  
@@ -314,7 +335,7 @@ index 76527739b6..d21935c80a 100644
  # ==============================================================================
  # snappy
  # ==============================================================================
-@@ -829,13 +698,8 @@ endif()
+@@ -829,13 +705,8 @@ endif()
  # exercised by xenia-apu-sdl / xenia-hid-sdl. Linux builds shared so the
  # runtime dlopen("libSDL3.so.0") path in system_gnulinux.cc can resolve and so
  # linuxdeploy can bundle the .so into the AppImage; Windows/macOS build static.
@@ -330,7 +351,7 @@ index 76527739b6..d21935c80a 100644
  set(SDL_TEST_LIBRARY OFF CACHE INTERNAL "")
  set(SDL_INSTALL OFF CACHE INTERNAL "")
  set(SDL_DISABLE_INSTALL ON CACHE INTERNAL "")
-@@ -846,24 +710,12 @@ set(SDL_RENDER OFF CACHE INTERNAL "")
+@@ -846,24 +717,12 @@ set(SDL_RENDER OFF CACHE INTERNAL "")
  set(SDL_SENSOR OFF CACHE INTERNAL "")
  set(SDL_HIDAPI_LIBUSB OFF CACHE INTERNAL "")
  
@@ -356,7 +377,7 @@ index 76527739b6..d21935c80a 100644
  set(SDL_FRIBIDI OFF CACHE INTERNAL "")
  set(SDL_LIBTHAI OFF CACHE INTERNAL "")
  
-@@ -896,7 +748,7 @@ add_subdirectory(SDL3 EXCLUDE_FROM_ALL)
+@@ -896,7 +755,7 @@ add_subdirectory(SDL3 EXCLUDE_FROM_ALL)
  set_property(DIRECTORY PROPERTY COMPILE_OPTIONS "${_xe_save_opts}")
  # Consistent target name for downstream link calls.
  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -365,7 +386,7 @@ index 76527739b6..d21935c80a 100644
  else()
    add_library(SDL3 ALIAS SDL3-static)
  endif()
-@@ -1245,7 +1097,7 @@ ffmpeg_common(libswresample)
+@@ -1245,7 +1104,7 @@ ffmpeg_common(libswresample)
  # ==============================================================================
  # wxWidgets
  # ==============================================================================

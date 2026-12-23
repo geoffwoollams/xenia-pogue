@@ -20,6 +20,7 @@
 
 #include "games.h"
 #include "menu.h"
+#include "processor.h"
 #include "third_party/fmt/include/fmt/format.h"
 #include "third_party/rapidjson/include/rapidjson/prettywriter.h"
 #include "third_party/rapidjson/include/rapidjson/stringbuffer.h"
@@ -30,7 +31,6 @@
 #include "xenia/base/clock.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
-#include "xenia/base/platform_amd64.h"
 #include "xenia/base/profiling.h"
 #include "xenia/base/threading.h"
 #include "xenia/emulator.h"
@@ -159,7 +159,7 @@ class Game {
     LoadVolume();
     xe::Profiler::Initialize();
     xe::Profiler::ThreadEnter("Main");
-    xe::amd64::InitFeatureFlags();
+    host::InitFeatureFlags();
     context_ = std::make_unique<AppContext>();
     const fs::path data = DataFolder();
     emulator_ = std::make_unique<xe::Emulator>("", data, data / "content", data / "cache_host");

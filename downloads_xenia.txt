@@ -2,7 +2,8 @@
 # reader and make-offline.sh handle it.
 #
 # One line each:  <name> <version> <sha256> <min-pogue> <source> [<source> ...]
-#   name       runtime     xenia-pogue (tar.xz): unpack anywhere, run xenia-pogue
+#   name       runtime     xenia-pogue (tar.xz) for x86_64: unpack anywhere, run xenia-pogue
+#              runtime/arm64   the same for ARM64 (from the first release that has it)
 #              patches     game patches, from their authors' own repository: its patches/*.patch.toml go into patches/ in
 #                          xenia-pogue's data folder. They have no licence, so they are never copied into a release here
 #   version    the release tag, or the archive's commit

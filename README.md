@@ -12,7 +12,8 @@ It has the same title bar and in-game menu as Pogue's other runners. View+B on a
 menu button opens the menu: pause, volume, screenshot and quit. In full screen the title bar slides down when the mouse
 reaches the top.
 
-It is one program of about 25 MB (7 MB to download) for 64-bit Linux (glibc 2.35 or later), and needs a graphics card with Vulkan.
+It is one program of about 28 MB (8 MB to download) for 64-bit Linux (glibc 2.35 or later), and needs a graphics card with Vulkan.
+There is one for x86_64 and one for ARM64. The ARM64 one has only been tried under emulation so far, not on an ARM computer.
 
 [DESIGN.md](DESIGN.md) explains how it all works and why.
 

@@ -1,10 +1,12 @@
 #!/bin/bash
 # Print the licences of everything linked into xenia-pogue or built into it: a release's THIRD-PARTY.
-# usage: scripts/licences.sh <tag>    after scripts/build.sh
+# usage: scripts/licences.sh <tag> x86_64|aarch64    after scripts/build.sh
 # Fails if one is missing. Adding a library: its folder in third_party and its licence's file go in the list.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-tp=upstream/xenia-edge/third_party
+tp=upstream/xenia-edge/third_party arch=$2
+# the assembler each makes its code with
+case $arch in x86_64) build=release xbyak=xbyak ;; aarch64) build=release-aarch64 xbyak=xbyak_aarch64 ;; *) exit 2 ;; esac
 show() { printf '\n======== %s\n\n' "$1"; cat; }
 
 echo "What is in xenia-pogue besides its own code (COPYING, NOTICE) and xenia-edge's (LICENSE), and the licences it comes under.
@@ -16,6 +18,7 @@ them (DESIGN.md, Building).
 microprofile, stb and Boost's context library's assembly have no file of their own here: the first two are in the public
 domain, and the last has the Boost Software License, as asio has. The console's fonts are not in the program."
 while read -r dir files; do
+    [[ $dir != xbyak* || $dir == "$xbyak" ]] || continue
     for f in $files; do show "$dir: ${f##*/}" < "$tp/$dir/$f"; done
 done <<'LIST'
 asio LICENSE_1_0.txt COPYING
@@ -46,6 +49,7 @@ utfcpp LICENSE
 Vulkan-Headers LICENSE.md LICENSES/MIT.txt LICENSES/Apache-2.0.txt
 VulkanMemoryAllocator LICENSE.txt
 xbyak COPYRIGHT
+xbyak_aarch64 LICENSE
 xxhash LICENSE
 zarchive LICENSE
 zlib-ng LICENSE.md
@@ -60,7 +64,7 @@ docker run --rm --network none xenia-pogue-build cat /usr/share/doc/libstdc++-14
 
 # everything that went into the build is either listed above or known not to need it
 known=' CMakeFiles boost_context ffmpeg-xenia glslang-build-info mbedtls-xenia microprofile renderdoc stb '
-used=$(docker run --rm --network none -v "$PWD:$PWD:ro" -w "$PWD/build/release" xenia-pogue-build ninja -t deps |
+used=$(docker run --rm --network none -v "$PWD:$PWD:ro" -w "$PWD/build/$build" xenia-pogue-build ninja -t deps |
     grep -oP 'third_party/\K[^/ ]+(?=/)' | sort -u)
 for d in $used; do
     [[ $known == *" $d "* ]] || grep -q "^$d " scripts/licences.sh || { echo "no licence listed for $d" >&2; exit 1; }

@@ -20,7 +20,7 @@ xenia-edge https://github.com/has207/xenia-edge.git e5158a608867d11e7004cf75ef1e
     /src/xenia/app/
     /src/xenia/ui/*_wx.*
     !/src/xenia/ui/redist_installer_wx.h
-    # not built: tests, tools, playing over the internet, ARM and other systems
+    # not built: tests, tools, playing over the internet, other systems
     /android/
     /docs/
     /web/
@@ -30,7 +30,7 @@ xenia-edge https://github.com/has207/xenia-edge.git e5158a608867d11e7004cf75ef1e
     testing/
     /src/xenia/tools/
     /src/xenia/apu/xaudio2/
-    /src/xenia/cpu/backend/a64/
+    /src/xenia/cpu/backend/a64/*_win.cc
     /src/xenia/gpu/d3d12/
     /src/xenia/gpu/metal/
     /src/xenia/net/nostr/
@@ -99,6 +99,7 @@ xenia-edge/third_party/capstone https://github.com/capstone-engine/capstone.git 
     # (the other processors' module headers are included whatever is built)
     /arch/*/*
     !/arch/X86/*
+    !/arch/AArch64/*
     !/arch/*/*Module.h
     /bindings/
     /contrib/
@@ -186,6 +187,10 @@ xenia-edge/third_party/xbyak https://github.com/herumi/xbyak.git 9d8ff37306f39c6
     /gen/
     /sample/
     /test/
+xenia-edge/third_party/xbyak_aarch64 https://github.com/fujitsu/xbyak_aarch64.git 59c6a7e7368cd2dbb07c46abe83239ace4d58849
+    /sample/
+    /test/
+    /test2/
 xenia-edge/third_party/xxhash https://github.com/Cyan4973/xxHash.git e626a72bc2321cd320e953a0ccf1584cad60f363
     /cli/
     /doc/
