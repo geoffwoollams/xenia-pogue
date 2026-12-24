@@ -38,6 +38,33 @@ unshare --map-current-user --keep-caps -n bash -c '
     wait $ask; asked=$?
     exit $((one | two | asked << 1 | once << 2))' - "$PWD/$bin/xenia-pogue-network-test" || bad "a network without broadcasts ($?)"
 
+# Two computers with two consoles each: on a network, and over a VPN that has no broadcasts and room for many others
+for kind in cable vpn; do
+    unshare --map-current-user --keep-caps -n bash -c '
+        export LAN_TEST_TAILSCALE=/nonexistent
+        unshare -n sleep 60 & far=$!
+        trap "kill $far" EXIT
+        until [ "$(readlink /proc/$far/ns/net)" != "$(readlink /proc/$$/ns/net)" ]; do sleep 0.05; done
+        away() { nsenter -t $far -n "$@"; }
+        ip link add cable type veth peer name cable netns $far
+        ip addr add 10.9.0.1/24 dev cable; away ip addr add 10.9.0.2/24 dev cable
+        for each in lo cable; do ip link set $each up; away ip link set $each up; done
+        if [ $2 = vpn ]; then
+            export LAN_TEST_INTERFACES=vpn
+            { ip link add vpn type wireguard && away ip link add vpn type wireguard && one=$(wg genkey) && two=$(wg genkey); } 2> /dev/null || exit 77
+            wg set vpn listen-port 51820 private-key <(echo $one) peer $(wg pubkey <<< $two) allowed-ips 10.7.0.2/32 endpoint 10.9.0.2:51820
+            away wg set vpn listen-port 51820 private-key /dev/stdin peer $(wg pubkey <<< $one) allowed-ips 10.7.0.1/32 endpoint 10.9.0.1:51820 <<< $two
+            ip addr add 10.7.0.1/24 dev vpn; away ip addr add 10.7.0.2/24 dev vpn
+            ip link set vpn up; away ip link set vpn up
+        fi
+        consoles=()
+        for each in 1 2; do "$1" meet $each 3 & consoles+=($!); away "$1" meet 1$each 3 & consoles+=($!); done
+        bad=0; for each in "${consoles[@]}"; do wait $each || bad=1; done
+        exit $bad' - "$PWD/$bin/xenia-pogue-network-test" $kind; status=$?
+    if [ $status = 77 ]; then echo "(not tried: two computers with two consoles each over a VPN, which needs WireGuard)"
+    elif [ $status != 0 ]; then bad "two computers with two consoles each ($kind)"; fi
+done
+
 "$bin/xenia-pogue" launch /nonexistent --set system_link=maybe > /dev/null 2>&1; [ $? = 2 ] || bad "a setting that isn't on or off"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 for value in on off; do

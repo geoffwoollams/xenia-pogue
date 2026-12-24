@@ -1,5 +1,5 @@
 diff --git a/src/xenia/net/packet_transport.cc b/src/xenia/net/packet_transport.cc
-index 43daa8137d..28f396e95c 100644
+index 43daa8137d..aa549b25e7 100644
 --- a/src/xenia/net/packet_transport.cc
 +++ b/src/xenia/net/packet_transport.cc
 @@ -12,10 +12,12 @@
@@ -217,7 +217,7 @@ index 43daa8137d..28f396e95c 100644
  
   private:
    static constexpr std::string_view kTag = "XESL";
-@@ -368,51 +412,387 @@ class UdpTunnelTransport final : public PacketTransport {
+@@ -368,51 +412,390 @@ class UdpTunnelTransport final : public PacketTransport {
    // A MAC quiet for this long at an address no longer shares it, which is how
    // a restarted instance's old MAC looks.
    static constexpr uint64_t kQuietMs = 3000;
@@ -540,10 +540,13 @@ index 43daa8137d..28f396e95c 100644
 +        if (heard.via != &Usual()) {
 +          SendGreeting(heard.address, mac, kAsks, number_);
 +        }
-+        if (heard.address.port() == port_) {
++        // Another computer may have more of them, which nothing else is sure
++        // to reach soon where there are no broadcasts.
++        const bool here = Mine(heard.address.address().to_v4().to_uint());
++        if (heard.address.port() == port_ || !here) {
 +          for (uint16_t i = 1; i <= kOwnPorts && port_ + i <= 0xFFFF; ++i) {
-+            SendGreeting({heard.address.address(), uint16_t(port_ + i)}, mac,
-+                         kAsks, number_);
++            SendGreeting({heard.address.address(), uint16_t(port_ + i)},
++                         here ? mac : kEveryone, kAsks, number_);
 +          }
 +        }
 +      }
@@ -620,7 +623,7 @@ index 43daa8137d..28f396e95c 100644
          targets.push_back(ToAsio({subnet, destination.port}));
        }
      }
-@@ -423,20 +803,41 @@ class UdpTunnelTransport final : public PacketTransport {
+@@ -423,20 +806,41 @@ class UdpTunnelTransport final : public PacketTransport {
                              target.address().to_string(), target.port());
        }
        XELOGI("XNet tunnel: sending to {}", list);
@@ -666,7 +669,7 @@ index 43daa8137d..28f396e95c 100644
    std::atomic<bool> healthy_{true};
  };
  
-@@ -607,12 +1008,18 @@ std::unique_ptr<PacketTransport> OpenKaiTransport(const Mac& mac,
+@@ -607,12 +1011,18 @@ std::unique_ptr<PacketTransport> OpenKaiTransport(const Mac& mac,
  std::unique_ptr<PacketTransport> OpenUdpTunnelTransport(
      const Mac& mac, uint16_t port, std::vector<UdpEndpoint> destinations,
      std::string& error) {
