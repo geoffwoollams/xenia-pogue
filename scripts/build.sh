@@ -40,7 +40,7 @@ inside() { # IMAGE COMMANDS
 for arch; do
     if [ "$arch" = x86_64 ]; then
         # (tests/run.sh is for the quick build)
-        [ $kind = fast ] && tests="xenia-pogue-network-test xenia-pogue-players-test" || tests=
+        [ $kind = fast ] && tests="xenia-pogue-network-test xenia-pogue-names-test xenia-pogue-players-test" || tests=
         compile xenia-pogue-build build/$kind "xenia-pogue $tests"
         inside xenia-pogue-build "llvm-strip-21 -o dist/xenia-pogue build/$kind/bin/Linux/xenia-pogue"
         ls -l dist/xenia-pogue

@@ -2,6 +2,8 @@
 // 10.9.0.1/24 on an interface like a cable's and 10.8.0.1/24 on one like a VPN's.
 //   meet NUMBER OTHERS [LIST]   one console, looking for so many others, which are run elsewhere, at the addresses in LIST too
 //   once NUMBER [LIST]          one console that waits for a broadcast, or with LIST one that sends a single one
+//   named NUMBER NAME PLAYERS SECONDS   one console with a player's name, that starts as a game does and says what its players
+//                               are called at the end
 //   ask ADDRESS                 greets a console there and doesn't answer it
 
 #include <algorithm>
@@ -18,6 +20,7 @@
 #include <asio.hpp>
 
 #include "finder.h"
+#include "names.h"
 #include "xenia/net/packet_transport.h"
 #include "xenia/net/xnet.h"
 
@@ -280,6 +283,37 @@ int Once(uint8_t number, const char* list) {
   return !heard;
 }
 
+// The names are settled while the game loads, before it uses the network, and stay settled when it does
+int Named(uint8_t number, const char* name, int players, int seconds) {
+  const secure::Mac mac{0, 0x22, 0x48, 9, 9, number};
+  NamesSetup setup = {};
+  setup.given = name;
+  setup.folder = "/nonexistent";
+  setup.id = pogue::ConsoleNumber(mac);
+  setup.players = (1u << players) - 1;
+  names_start(&setup);
+  secure::SetPeerFinder(pogue::MakeFinder(""));
+  secure::StartUdpTunnel(mac, kPort, {{0xFFFFFFFF, kPort}}, 30000);
+  const auto called = [&] {
+    std::string all;
+    for (int i = 1; i <= players; ++i) {
+      char one[NAMES_LONGEST + 1];
+      names_player(i, one);
+      all += std::string(i > 1 ? "," : "") + one;
+    }
+    return all;
+  };
+  std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+  names_told();
+  const std::string told = called();
+  auto console = Console(number);
+  uint32_t error = 0;
+  auto socket = console->Bind(1000, false, error);
+  std::this_thread::sleep_for(std::chrono::milliseconds(seconds * 1000 - 1500));
+  std::printf("%s%s%s\n", called().c_str(), told == called() ? "" : " after the game was told ", told == called() ? "" : told.c_str());
+  return told != called() || Ports().empty();
+}
+
 // Who doesn't answer gets nothing but a greeting or two, whatever the console broadcasts
 int Ask(const char* address) {
   asio::io_context io;
@@ -316,6 +350,9 @@ int main(int argc, char** argv) {
   }
   if (mode == "once") {
     return Once(uint8_t(std::atoi(argv[2])), argc > 3 ? argv[3] : "");
+  }
+  if (mode == "named" && argc > 5) {
+    return Named(uint8_t(std::atoi(argv[2])), argv[3], std::atoi(argv[4]), std::atoi(argv[5]));
   }
   if (mode == "ask") {
     return Ask(argv[2]);

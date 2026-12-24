@@ -45,6 +45,11 @@ each, and choose System Link in its menu. If one isn't found, `--set lan_peers=`
 between them; naming it on one of the two is enough. In a match the game goes on while the menu is open. A firewall has to let UDP
 ports 36020 to 36036 in. `--set system_link=off` turns it off.
 
+Each player has a name, such as "Otter", which is drawn from a list the first time and stays the same after that. `--set player_name=`
+gives another: up to 15 letters without accents, digits and single spaces, a letter first. With several players at one computer, the
+others have their number after it, such as "Otter 2". If somebody else on the network has the same name, one of the two gets a number
+until the game is closed.
+
 ## Licences
 
 xenia-pogue's own work is under the GPL 3.0 or later ([COPYING](COPYING)), and so is the program as a whole. Xenia and

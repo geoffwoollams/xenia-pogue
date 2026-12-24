@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tests that need no game, display or graphics card, of what scripts/build.sh --fast x86_64 made. Under a minute.
+# Tests that need no game, display or graphics card, of what scripts/build.sh --fast x86_64 made. A minute or two.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 bin=build/fast/bin/Linux failed=0
@@ -56,6 +56,8 @@ for kind in cable vpn; do
             away wg set vpn listen-port 51820 private-key /dev/stdin peer $(wg pubkey <<< $one) allowed-ips 10.7.0.1/32 endpoint 10.9.0.1:51820 <<< $two
             ip addr add 10.7.0.1/24 dev vpn; away ip addr add 10.7.0.2/24 dev vpn
             ip link set vpn up; away ip link set vpn up
+            # (up before anyone plays: two ends that both begin in the same millisecond can miss each other for a long time)
+            until wg show vpn latest-handshakes | grep -q "[1-9][0-9]*$"; do echo > /dev/udp/10.7.0.2/9; sleep 0.2; done 2> /dev/null
         fi
         consoles=()
         for each in 1 2; do "$1" meet $each 3 & consoles+=($!); away "$1" meet 1$each 3 & consoles+=($!); done
@@ -64,6 +66,55 @@ for kind in cable vpn; do
     if [ $status = 77 ]; then echo "(not tried: two computers with two consoles each over a VPN, which needs WireGuard)"
     elif [ $status != 0 ]; then bad "two computers with two consoles each ($kind)"; fi
 done
+
+# Two computers whose players have the same name: it goes to the one that was there first, or else to the one with the lower number.
+# Each console is COMPUTER:NUMBER:NAME:PLAYERS:WAIT, and what they are called in the end is EXPECTED
+named() { # cable|vpn EXPECTED CONSOLE...
+    local kind=$1 expected=$2 got; shift 2
+    got=$(unshare --map-current-user --keep-caps -n bash -c '
+        export LAN_TEST_TAILSCALE=/nonexistent
+        test=$1 kind=$2; shift 2
+        unshare -n sleep 60 & far=$!
+        trap "kill $far" EXIT
+        until [ "$(readlink /proc/$far/ns/net)" != "$(readlink /proc/$$/ns/net)" ]; do sleep 0.05; done
+        away() { nsenter -t $far -n "$@"; }
+        ip link add cable type veth peer name cable netns $far
+        ip addr add 10.9.0.1/24 dev cable; away ip addr add 10.9.0.2/24 dev cable
+        for each in lo cable; do ip link set $each up; away ip link set $each up; done
+        if [ $kind = vpn ]; then
+            export LAN_TEST_INTERFACES=vpn
+            { ip link add vpn type wireguard && away ip link add vpn type wireguard && one=$(wg genkey) && two=$(wg genkey); } 2> /dev/null || { echo none; exit; }
+            wg set vpn listen-port 51820 private-key <(echo $one) peer $(wg pubkey <<< $two) allowed-ips 10.7.0.2/32 endpoint 10.9.0.2:51820
+            away wg set vpn listen-port 51820 private-key /dev/stdin peer $(wg pubkey <<< $one) allowed-ips 10.7.0.1/32 endpoint 10.9.0.1:51820 <<< $two
+            ip addr add 10.7.0.1/24 dev vpn; away ip addr add 10.7.0.2/24 dev vpn
+            ip link set vpn up; away ip link set vpn up
+            # (up before anyone plays: two ends that both begin in the same millisecond can miss each other for a long time)
+            until wg show vpn latest-handshakes | grep -q "[1-9][0-9]*$"; do echo > /dev/udp/10.7.0.2/9; sleep 0.2; done 2> /dev/null
+        fi
+        work=$(mktemp -d) consoles=() i=0
+        for each; do
+            IFS=: read -r computer number name players wait <<< "$each"
+            run=; [ $computer = 2 ] && run=away
+            (sleep $wait; $run "$test" named $number "$name" $players $((9 - wait))) > "$work/$i" & consoles+=($!); i=$((i + 1))
+        done
+        wait "${consoles[@]}"
+        cat "$work"/* | paste -sd"|"
+        rm -r "$work"' - "$PWD/$bin/xenia-pogue-network-test" $kind "$@")
+    if [ "$got" = none ]; then echo "(not tried: equal names over a VPN, which needs WireGuard)"
+    elif [ "$got" != "$expected" ]; then bad "equal names ($kind, $*): $got, not $expected"; fi
+}
+said=$(
+    for kind in cable vpn; do
+        named $kind "Ann|Ann 2" 1:1:Ann:1:0 2:2:Ann:1:0 &
+        named $kind "Ann 2|ANN" 1:2:Ann:1:0 2:1:ANN:1:0 &
+        named $kind "Ann|Ann 2" 1:1:Ann:1:0 2:2:Ann:1:4 &
+        named $kind "Ann|Ann 2" 1:2:Ann:1:0 2:1:Ann:1:4 &
+        named $kind "Ann,Ann 2|Ann 3,Ann 4" 1:1:Ann:2:0 2:2:Ann:2:0 &
+    done
+    named cable "Ann|Ann 2|Ann 3|Ann 4" 1:1:Ann:1:0 1:2:Ann:1:0 2:3:Ann:1:0 2:4:Ann:1:0 &
+    wait)
+[ -z "$said" ] || sort -u <<< "$said"
+[[ $said != *FAILED* ]] || failed=1
 
 "$bin/xenia-pogue" launch /nonexistent --set system_link=maybe > /dev/null 2>&1; [ $? = 2 ] || bad "a setting that isn't on or off"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
@@ -79,6 +130,8 @@ for value in "Player 2" Abcdefghijklmno ""; do
     XENIA_POGUE_DATA=$work "$bin/xenia-pogue" launch /nonexistent --set player_name="$value" > /dev/null 2>&1
     [ $? = 1 ] || bad "player_name=$value"
 done
+mkdir "$work/names"
+unshare --map-current-user -n timeout 60 "$bin/xenia-pogue-names-test" "$work/names" || bad "the players' names"
 for value in Abcdefghijklmnop "2 players" "Two  spaces" Zoë; do
     "$bin/xenia-pogue" launch /nonexistent --set player_name="$value" > /dev/null 2>&1; [ $? = 2 ] || bad "a name that no profile can have: $value"
 done

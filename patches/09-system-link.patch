@@ -1,8 +1,8 @@
 diff --git a/src/xenia/net/packet_transport.cc b/src/xenia/net/packet_transport.cc
-index 43daa8137d..aa549b25e7 100644
+index 43daa8137d..b13e44b6ed 100644
 --- a/src/xenia/net/packet_transport.cc
 +++ b/src/xenia/net/packet_transport.cc
-@@ -12,10 +12,12 @@
+@@ -12,11 +12,14 @@
  #include <algorithm>
  #include <atomic>
  #include <chrono>
@@ -14,9 +14,11 @@ index 43daa8137d..aa549b25e7 100644
 -#include <set>
 +#include <random>
  #include <string_view>
++#include <thread>
  
  #include <asio.hpp>
-@@ -268,99 +270,141 @@ class KaiTransport final : public PacketTransport {
+ 
+@@ -268,99 +271,145 @@ class KaiTransport final : public PacketTransport {
    std::atomic<bool> healthy_{true};
  };
  
@@ -60,6 +62,10 @@ index 43daa8137d..aa549b25e7 100644
    uint32_t mtu() const override { return kMtu; }
    bool healthy() const override { return healthy_; }
  
++  uint16_t port() const { return port_; }
++  // Looks for others until then only. Thread safe.
++  void GreetUntil(uint64_t until) { greet_until_ = until; }
++
 +  void Use() override {
 +    {
 +      std::lock_guard lock(mutex_);
@@ -112,14 +118,14 @@ index 43daa8137d..aa549b25e7 100644
 +        recent_.pop_front();
 +      }
 +      recent_.emplace_back(now, out_);
-     }
--    return sent ? static_cast<int>(frame.size()) : -1;
++    }
 +    for (const auto& [mac, heard] : peers_) {
 +      if (heard.greeted && now - heard.at_ms < kForgetMs &&
 +          !Broadcasts(heard.address)) {
 +        SendTo(heard.address, heard.via);
 +      }
-+    }
+     }
+-    return sent ? static_cast<int>(frame.size()) : -1;
 +    return static_cast<int>(frame.size());
    }
  
@@ -150,16 +156,6 @@ index 43daa8137d..aa549b25e7 100644
 -      udp::endpoint sender;
 -      auto ec = socket_.ReceiveFor(data, sender, uint32_t(deadline - now));
 -      if (!ec || Transient(*ec)) {
--        continue;
--      }
--      if (*ec) {
--        XELOGE("XNet tunnel: receive failed: {}", ec->message());
--        healthy_ = false;
--        break;
--      }
--      auto payload = data.subspan(std::min(data.size(), kTag.size()));
--      if (data.size() < kTag.size() + kEthernetHeaderSize ||
--          !std::equal(kTag.begin(), kTag.end(), data.begin())) {
 +      RefreshNetworks();
 +      Greet();
 +      arrived_ = nullptr;
@@ -168,16 +164,26 @@ index 43daa8137d..aa549b25e7 100644
 +      if (!arrived_) {
          continue;
        }
--      Mac source;
--      std::copy_n(payload.begin() + 6, source.size(), source.begin());
--      // A group address never sends.
--      if (source[0] & 1) {
--        continue;
+-      if (*ec) {
+-        XELOGE("XNet tunnel: receive failed: {}", ec->message());
+-        healthy_ = false;
+-        break;
 +      const bool taken = Take(*arrived_, frame);
 +      Listen(*arrived_);
 +      if (taken) {
 +        return true;
        }
+-      auto payload = data.subspan(std::min(data.size(), kTag.size()));
+-      if (data.size() < kTag.size() + kEthernetHeaderSize ||
+-          !std::equal(kTag.begin(), kTag.end(), data.begin())) {
+-        continue;
+-      }
+-      Mac source;
+-      std::copy_n(payload.begin() + 6, source.size(), source.begin());
+-      // A group address never sends.
+-      if (source[0] & 1) {
+-        continue;
+-      }
 -      // Broadcasts come back to the sender too, from its own addresses.
 -      if (source == mac_) {
 -        if (local_.size() < kPeerLimit) {
@@ -217,7 +223,7 @@ index 43daa8137d..aa549b25e7 100644
  
   private:
    static constexpr std::string_view kTag = "XESL";
-@@ -368,51 +412,390 @@ class UdpTunnelTransport final : public PacketTransport {
+@@ -368,51 +417,422 @@ class UdpTunnelTransport final : public PacketTransport {
    // A MAC quiet for this long at an address no longer shares it, which is how
    // a restarted instance's old MAC looks.
    static constexpr uint64_t kQuietMs = 3000;
@@ -235,6 +241,8 @@ index 43daa8137d..aa549b25e7 100644
 +  // console sends: whether it asks or answers, and the asker's number.
 +  static constexpr std::array<uint8_t, 2> kGreetingType{0x88, 0xB5};
 +  static constexpr uint8_t kAsks = 1, kAnswers = 2;
++  // Or what an instance tells of itself, never as long as a greeting.
++  static constexpr uint8_t kTells = 3;
 +  static constexpr size_t kGreetingSize = kEthernetHeaderSize + 5;
 +
 +  struct Socket {
@@ -368,6 +376,14 @@ index 43daa8137d..aa549b25e7 100644
 +    const bool greeting =
 +        std::equal(kGreetingType.begin(), kGreetingType.end(),
 +                   payload.begin() + 12);
++    if (greeting && payload.size() > kGreetingSize &&
++        payload[kEthernetHeaderSize] == kTells) {
++      if (finder_ && source != mac_ &&
++          payload.size() <= kEthernetHeaderSize + 1 + kMostTold) {
++        finder_->Hear(source, payload.subspan(kEthernetHeaderSize + 1));
++      }
++      return false;
++    }
 +    if (greeting && payload.size() != kGreetingSize) {
 +      return false;
 +    }
@@ -497,6 +513,15 @@ index 43daa8137d..aa549b25e7 100644
 +    SendTo(to, via);
 +  }
 +
++  // Tells |mac|, who answered a greeting, what this instance has to tell.
++  void Tell(const Mac& mac, const Heard& heard) {
++    if (told_.size() <= kGreetingSize - kEthernetHeaderSize - 1 ||
++        told_.size() > kMostTold) {
++      return;
++    }
++    SendGreeting(heard.address, mac, kTells, told_, heard.via);
++  }
++
 +  // A title may look for others once only, as its first use of the network,
 +  // before it is known where they are.
 +  void SendRecent(const udp::endpoint& to, Socket* via = nullptr) {
@@ -505,16 +530,10 @@ index 43daa8137d..aa549b25e7 100644
 +      if (now - at_ms < kRecentMs) {
 +        out_ = broadcast;
 +        SendTo(to, via);
-       }
-     }
--    return peer->second.address;
-   }
- 
--  // Windows sends a limited broadcast out of one interface only, which can be
--  // a virtual one. Sending to the broadcast address of each subnet reaches
--  // them all. They are looked up again every 5 s since interfaces come and
--  // go.
--  void RefreshTargets() {
++      }
++    }
++  }
++
 +  // Greets those a broadcast may not reach: whom the finder names, and again
 +  // whoever answered.
 +  void Greet() {
@@ -523,6 +542,17 @@ index 43daa8137d..aa549b25e7 100644
 +      return;
 +    }
 +    next_greeting_ = now + kGreetMs;
++    if (finder_) {
++      if (auto tell = finder_->Tell(); tell != told_) {
++        told_ = std::move(tell);
++        for (const auto& [mac, heard] : peers_) {
++          if (heard.greeted && now - heard.at_ms < kForgetMs) {
++            Tell(mac, heard);
++          }
++        }
+       }
+     }
+-    return peer->second.address;
 +    if (now >= next_greeting_again_) {
 +      next_greeting_again_ = now + kGreetAgainMs;
 +      for (auto& [mac, heard] : peers_) {
@@ -552,7 +582,7 @@ index 43daa8137d..aa549b25e7 100644
 +      }
 +      SendGreeting(ToAsio({kThisComputer, port_}), kEveryone, kAsks, number_);
 +    }
-+    if (!finder_) {
++    if (!finder_ || now >= greet_until_) {
 +      return;
 +    }
 +    const bool met = std::ranges::any_of(peers_, [&](const auto& each) {
@@ -561,8 +591,13 @@ index 43daa8137d..aa549b25e7 100644
 +    finder_->Greet(met, [this](const UdpEndpoint& to) {
 +      SendGreeting(ToAsio(to), kEveryone, kAsks, number_);
 +    });
-+  }
-+
+   }
+ 
+-  // Windows sends a limited broadcast out of one interface only, which can be
+-  // a virtual one. Sending to the broadcast address of each subnet reaches
+-  // them all. They are looked up again every 5 s since interfaces come and
+-  // go.
+-  void RefreshTargets() {
 +  // |source| at |sender| sent the greeting |frame|, to be answered by |via|.
 +  void Greeted(const Mac& source, const udp::endpoint& sender, Socket* via,
 +               std::span<const uint8_t> frame) {
@@ -574,6 +609,8 @@ index 43daa8137d..aa549b25e7 100644
 +      // Only it may be able to find the other, so it is asked here too.
 +      if (heard.address == sender && !heard.greeted) {
 +        SendGreeting(sender, source, kAsks, number_, via);
++      } else if (heard.address == sender) {
++        Tell(source, heard);
 +      }
 +    } else if (kind == kAnswers &&
 +               std::equal(number.begin(), number.end(), number_.begin()) &&
@@ -585,6 +622,7 @@ index 43daa8137d..aa549b25e7 100644
 +      }
 +      XELOGI("XNet tunnel: {}:{} answers", sender.address().to_string(),
 +             sender.port());
++      Tell(source, heard);
 +    }
 +  }
 +
@@ -623,7 +661,7 @@ index 43daa8137d..aa549b25e7 100644
          targets.push_back(ToAsio({subnet, destination.port}));
        }
      }
-@@ -423,20 +806,41 @@ class UdpTunnelTransport final : public PacketTransport {
+@@ -423,20 +843,43 @@ class UdpTunnelTransport final : public PacketTransport {
                              target.address().to_string(), target.port());
        }
        XELOGI("XNet tunnel: sending to {}", list);
@@ -652,6 +690,8 @@ index 43daa8137d..aa549b25e7 100644
 +  // The latest broadcasts, oldest first.
 +  std::deque<std::pair<uint64_t, std::vector<uint8_t>>> recent_;
 +  uint64_t next_greeting_ = 0, next_greeting_again_ = 0;
++  std::atomic<uint64_t> greet_until_{UINT64_MAX};
++  std::vector<uint8_t> told_;
 +  // What only whoever got this console's greeting can answer with.
 +  const std::array<uint8_t, 4> number_ = RandomNumber();
 +  bool reported_twin_ = false;
@@ -669,7 +709,47 @@ index 43daa8137d..aa549b25e7 100644
    std::atomic<bool> healthy_{true};
  };
  
-@@ -607,12 +1011,18 @@ std::unique_ptr<PacketTransport> OpenKaiTransport(const Mac& mac,
+@@ -592,6 +1035,39 @@ class HostTransport final : public PacketTransport {
+   std::atomic<bool> healthy_{true};
+ };
+ 
++// The tunnel that was opened before the title wanted one, and what keeps it
++// going.
++class EarlyTunnel {
++ public:
++  EarlyTunnel(std::unique_ptr<UdpTunnelTransport> tunnel, uint64_t greets_ms)
++      : tunnel_(std::move(tunnel)) {
++    tunnel_->GreetUntil(Now() + greets_ms);
++    tunnel_->Use();
++    thread_ = std::jthread([this](std::stop_token stop) {
++      std::vector<uint8_t> frame;
++      while (!stop.stop_requested() && tunnel_->healthy()) {
++        tunnel_->Receive(frame, 100);
++      }
++    });
++  }
++
++  const UdpTunnelTransport& tunnel() const { return *tunnel_; }
++
++  std::unique_ptr<UdpTunnelTransport> Take() {
++    thread_.request_stop();
++    tunnel_->Wake();
++    thread_.join();
++    tunnel_->GreetUntil(UINT64_MAX);
++    return std::move(tunnel_);
++  }
++
++ private:
++  std::unique_ptr<UdpTunnelTransport> tunnel_;
++  std::jthread thread_;
++};
++std::mutex early_mutex;
++std::unique_ptr<EarlyTunnel> early;
++
+ }  // namespace
+ 
+ std::unique_ptr<PacketTransport> OpenKaiTransport(const Mac& mac,
+@@ -607,12 +1083,36 @@ std::unique_ptr<PacketTransport> OpenKaiTransport(const Mac& mac,
  std::unique_ptr<PacketTransport> OpenUdpTunnelTransport(
      const Mac& mac, uint16_t port, std::vector<UdpEndpoint> destinations,
      std::string& error) {
@@ -677,10 +757,27 @@ index 43daa8137d..aa549b25e7 100644
 -      std::make_unique<UdpTunnelTransport>(mac, std::move(destinations));
 -  if (!transport->Open(port, error)) {
 -    return nullptr;
--  }
++  std::unique_lock lock(early_mutex);
++  if (const auto opened = std::move(early)) {
++    auto tunnel = opened->Take();
++    if (tunnel->healthy() && tunnel->identity() == mac &&
++        tunnel->port() == port) {
++      return tunnel;
++    }
+   }
 -  return transport;
++  lock.unlock();
 +  return std::make_unique<UdpTunnelTransport>(mac, port,
 +                                              std::move(destinations));
++}
++
++void StartUdpTunnel(const Mac& mac, uint16_t port,
++                    std::vector<UdpEndpoint> destinations,
++                    uint64_t greets_ms) {
++  std::lock_guard lock(early_mutex);
++  early = std::make_unique<EarlyTunnel>(
++      std::make_unique<UdpTunnelTransport>(mac, port, std::move(destinations)),
++      greets_ms);
 +}
 +
 +void SetPeerFinder(std::shared_ptr<PeerFinder> value) {
@@ -695,7 +792,7 @@ index 43daa8137d..aa549b25e7 100644
  
  std::unique_ptr<PacketTransport> OpenHostTransport(const HostInterface& host,
 diff --git a/src/xenia/net/packet_transport.h b/src/xenia/net/packet_transport.h
-index 2133c6d4c5..8846f08680 100644
+index 2133c6d4c5..9892ba9489 100644
 --- a/src/xenia/net/packet_transport.h
 +++ b/src/xenia/net/packet_transport.h
 @@ -55,6 +55,9 @@ class PacketTransport {
@@ -719,7 +816,7 @@ index 2133c6d4c5..8846f08680 100644
  // Host byte order.
  struct UdpEndpoint {
    uint32_t address = 0;
-@@ -87,9 +94,34 @@ std::unique_ptr<PacketTransport> OpenKaiTransport(const Mac& mac,
+@@ -87,13 +94,50 @@ std::unique_ptr<PacketTransport> OpenKaiTransport(const Mac& mac,
                                                    UdpEndpoint engine,
                                                    std::string& error);
  
@@ -744,7 +841,13 @@ index 2133c6d4c5..8846f08680 100644
 +  // Whether |address| is this computer's, and whether Broadcast gets there.
 +  virtual bool Here(uint32_t address) = 0;
 +  virtual bool InBroadcast(uint32_t address) = 0;
++  // What the instances that were found are told of this one, now and then and
++  // whenever it changes, up to kMostTold bytes. Hear gets what |from| told,
++  // which may be anything.
++  virtual std::vector<uint8_t> Tell() { return {}; }
++  virtual void Hear(const Mac& from, std::span<const uint8_t> told) {}
 +};
++inline constexpr size_t kMostTold = 1024;
 +// For the tunnel made next. Thread safe.
 +void SetPeerFinder(std::shared_ptr<PeerFinder> finder);
 +
@@ -757,6 +860,16 @@ index 2133c6d4c5..8846f08680 100644
  std::unique_ptr<PacketTransport> OpenUdpTunnelTransport(
      const Mac& mac, uint16_t port, std::vector<UdpEndpoint> destinations,
      std::string& error);
+ 
++// Opens the ports of the next such tunnel for |mac| already, so that the
++// others are found while the title starts. It looks for them for |greets_ms|
++// and answers them after that, until OpenUdpTunnelTransport gives it out.
++void StartUdpTunnel(const Mac& mac, uint16_t port,
++                    std::vector<UdpEndpoint> destinations, uint64_t greets_ms);
++
+ // Sends the datagram of each cross-platform frame on the host network from
+ // |host|'s address, on UDP |port| both ways, and receives the datagrams that
+ // arrive there as frames.
 diff --git a/src/xenia/net/xnet.cc b/src/xenia/net/xnet.cc
 index 930980e7c8..5accdd477a 100644
 --- a/src/xenia/net/xnet.cc

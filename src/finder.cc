@@ -5,6 +5,7 @@
 #include <utility>
 #include <vector>
 
+#include "names.h"
 #include "peers.h"
 #include "xenia/base/logging.h"
 
@@ -48,6 +49,14 @@ class Finder final : public PeerFinder {
   }
   bool Here(uint32_t address) override { return peers_here(htonl(address)); }
   bool InBroadcast(uint32_t address) override { return peers_in_broadcast(htonl(address)); }
+  std::vector<uint8_t> Tell() override {
+    std::vector<uint8_t> message(NAMES_MESSAGE);
+    message.resize(names_say(message.data()));
+    return message;
+  }
+  void Hear(const xe::net::secure::Mac& from, std::span<const uint8_t> told) override {
+    names_hear(ConsoleNumber(from), told.data(), told.size());
+  }
 
  private:
   static void Give(void* user, const sockaddr_in* to) {
@@ -59,6 +68,14 @@ class Finder final : public PeerFinder {
 };
 
 }  // namespace
+
+uint64_t ConsoleNumber(const xe::net::secure::Mac& mac) {
+  uint64_t number = 0;
+  for (const uint8_t byte : mac) {
+    number = number << 8 | byte;
+  }
+  return number;
+}
 
 std::shared_ptr<PeerFinder> MakeFinder(std::string list) { return std::make_shared<Finder>(std::move(list)); }
 

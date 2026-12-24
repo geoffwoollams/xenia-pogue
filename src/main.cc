@@ -13,6 +13,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -20,6 +21,7 @@
 #include "finder.h"
 #include "games.h"
 #include "menu.h"
+#include "names.h"
 #include "processor.h"
 #include "third_party/fmt/include/fmt/format.h"
 #include "third_party/rapidjson/include/rapidjson/prettywriter.h"
@@ -41,6 +43,7 @@
 #include "xenia/hid/keyboard/keyboard_hid.h"
 #include "xenia/hid/sdl/sdl_hid.h"
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/xconfig.h"
 #include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_state.h"
@@ -51,6 +54,9 @@
 #include "xenia/ui/presenter.h"
 
 DECLARE_int32(draw_resolution_scale_x);
+DECLARE_int32(network_tunnel_port);
+DECLARE_string(network_transport);
+DECLARE_string(network_tunnel_address);
 
 namespace fs = std::filesystem;
 
@@ -60,6 +66,8 @@ namespace {
 
 // How long linked consoles may say nothing in the middle of a match, in milliseconds
 constexpr uint64_t kLongestQuiet = 30000;
+// How long others are looked for before the game uses the network, in milliseconds
+constexpr uint64_t kGreetsAhead = 30000;
 
 constexpr char kUsage[] =
     "xenia-pogue runs Xbox 360 games for Pogue.\n"
@@ -215,6 +223,7 @@ class Game {
     }
     emulator_->MountStandardDrives();
     SignIn();
+    StartNames();
 
     emulator_->on_launch.AddListener([this](uint32_t, std::string_view title) {
       context_->CallInUIThread([this, title = std::string(title)] {
@@ -306,6 +315,7 @@ class Game {
     const bool linked = xe::net::secure::TalkingToOthers(kLongestQuiet);
     if (linked != linked_) {
       linked_ = linked;
+      names_playing(linked);
       XELOGI("System Link: {} other consoles", linked ? "playing with" : "no longer playing with");
     }
     const bool pause = menu_pauses_ && !linked;
@@ -400,11 +410,43 @@ class Game {
     return drivers;
   }
 
+  bool Plays(int slot) const {
+    return !slot || launch_.players.find(fmt::format("={}", slot + 1)) != std::string::npos;
+  }
+
+  // Others on the network are told the players' names and tell theirs from now on, so that they are settled by the time the game
+  // asks for them. That takes nothing from its start. Not before the players are signed in: the console's address is made from
+  // the first one's profile when it is first asked for, and stays. Games may lock their saves with it
+  void StartNames() {
+    const auto mac = emulator_->kernel_state()->xconfig()->mac_address();
+    const std::string folder = DataFolder().string();
+    NamesSetup setup = {};
+    setup.given = launch_.player_name.c_str();
+    setup.folder = folder.c_str();
+    setup.id = ConsoleNumber(mac);
+    for (int slot = 0; slot < NAMES_PLAYERS; ++slot) {
+      setup.players |= unsigned(Plays(slot)) << slot;
+    }
+    setup.log = [](const char* line) { XELOGI("Names: {}", line); };
+    names_start(&setup);
+    if (cvars::network_transport == "tunnel" && cvars::network_tunnel_address == "255.255.255.255" &&
+        cvars::network_tunnel_port > 0 && cvars::network_tunnel_port <= 0xFFFF) {
+      const auto port = uint16_t(cvars::network_tunnel_port);
+      xe::net::secure::StartUdpTunnel(mac, port, {{0xFFFFFFFF, port}}, kGreetsAhead);
+    }
+  }
+
+  static std::string NameOf(int slot) {
+    char name[NAMES_LONGEST + 1];
+    names_player(slot + 1, name);
+    return name;
+  }
+
   // Games keep saves by profile, so everyone given a controller has one, made the first time they play
   void SignIn() {
     auto* profiles = emulator_->kernel_state()->xam_state()->profile_manager();
     for (uint8_t slot = 0; slot < 4; ++slot) {
-      if (slot && launch_.players.find(fmt::format("={}", slot + 1)) == std::string::npos) {
+      if (!Plays(slot)) {
         continue;
       }
       const std::string name = fmt::format("Player {}", slot + 1);
@@ -423,9 +465,18 @@ class Game {
       if (xuid) {
         profiles->Login(xuid, slot, false);
         // The account keeps its own name, by which it is found the next time
-        if (auto* profile = profiles->GetProfile(slot); profile && !slot && !launch_.player_name.empty()) {
-          profile->set_shown_name(launch_.player_name);
-          XELOGI("Player 1 is called {}", launch_.player_name);
+        if (auto* profile = profiles->GetProfile(slot)) {
+          profile->set_shown_name([slot, told = std::make_shared<std::string>()] {
+            static std::mutex mutex;
+            std::lock_guard lock(mutex);
+            names_told();
+            const std::string now = NameOf(slot);
+            if (*told != now) {
+              XELOGI("Names: the game is told that player {} is {}", slot + 1, now);
+              *told = now;
+            }
+            return now;
+          });
         }
       }
     }
@@ -516,7 +567,8 @@ int PrintSettings() {
       {"only_players", "off", nullptr,
        "As --only-players: devices that no --player names are left alone, and the others are heard with another window in front"},
       {"player_name", "", "NAME",
-       "What player 1 is called in games: up to 15 letters without accents, digits and single spaces, a letter first"},
+       "What player 1 is called in games: up to 15 letters without accents, digits and single spaces, a letter first. Players 2 to 4 "
+       "have their number after it, as in Ann 2. Without it a word is drawn from a list and kept"},
   };
   rapidjson::StringBuffer out;
   rapidjson::PrettyWriter<rapidjson::StringBuffer> json(out);
