@@ -40,7 +40,6 @@ miniaudio LICENSE
 mspack COPYING.LIB
 pugixml LICENSE.md
 rapidjson license.txt
-SDL3 LICENSE.txt
 snappy COPYING
 SPIRV-Headers LICENSE
 SPIRV-Tools LICENSE
@@ -55,6 +54,7 @@ zarchive LICENSE
 zlib-ng LICENSE.md
 zstd LICENSE
 LIST
+scripts/sdl-licences.sh $tp/SDL3
 sed -n '/^\/\*\*\*/,/\*\*\*\/$/p' $tp/renderdoc/renderdoc_app.h | show "renderdoc: renderdoc_app.h"
 for f in NOTICE COPYING.LIB THIRD-PARTY.md core/fonts/OFL.txt; do show "pogue-overlay: ${f##*/}" < upstream/pogue-overlay/$f; done
 for f in upstream/xenia-edge/assets/font/*-OFL.txt; do show "font: ${f##*/}" < "$f"; done
@@ -63,7 +63,7 @@ docker run --rm --network none xenia-pogue-build cat /usr/share/doc/liblz4-dev/c
 docker run --rm --network none xenia-pogue-build cat /usr/share/doc/libstdc++-14-dev/copyright | show "libstdc++: copyright"
 
 # everything that went into the build is either listed above or known not to need it
-known=' CMakeFiles boost_context ffmpeg-xenia glslang-build-info mbedtls-xenia microprofile renderdoc stb '
+known=' CMakeFiles boost_context ffmpeg-xenia glslang-build-info mbedtls-xenia microprofile renderdoc SDL3 stb '
 used=$(docker run --rm --network none -v "$PWD:$PWD:ro" -w "$PWD/build/$build" xenia-pogue-build ninja -t deps |
     grep -oP 'third_party/\K[^/ ]+(?=/)' | sort -u)
 for d in $used; do
