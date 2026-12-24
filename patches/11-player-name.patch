@@ -1,0 +1,27 @@
+diff --git a/src/xenia/kernel/xam/user_profile.h b/src/xenia/kernel/xam/user_profile.h
+index 2fc14aa063..ef78c623ed 100644
+--- a/src/xenia/kernel/xam/user_profile.h
++++ b/src/xenia/kernel/xam/user_profile.h
+@@ -118,7 +118,13 @@ class UserProfile {
+                : xuid_;
+   }
+ 
+-  std::string name() const { return account_info_.GetGamertagString(); }
++  std::string name() const {
++    return shown_name_.empty() ? account_info_.GetGamertagString()
++                               : shown_name_;
++  }
++  // What titles are told the name is, until it is signed out. The account keeps
++  // its own.
++  void set_shown_name(std::string name) { shown_name_ = std::move(name); }
+   // With no Live service to sign in to, a Live-enabled profile counts as
+   // signed in to Live.
+   uint32_t signin_state() const {
+@@ -198,6 +204,7 @@ class UserProfile {
+  private:
+   uint64_t xuid_;
+   X_XAMACCOUNTINFO account_info_;
++  std::string shown_name_;
+ 
+   GpdInfoProfile dashboard_gpd_;
+   std::map<uint32_t, GpdInfoTitle> games_gpd_;

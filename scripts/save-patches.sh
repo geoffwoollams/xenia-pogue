@@ -22,6 +22,7 @@ save 03-quiet.patch src/xenia/base ':!src/xenia/base/clock.*' src/xenia/cpu src/
 save 06-resolution.patch src/xenia/gpu/vulkan/vulkan_command_processor.cc
 save 04-chosen-patches.patch 'src/xenia/patcher/*.cc'
 save 05-no-internet.patch 'src/xenia/kernel/xam/*.cc' src/xenia/kernel/xsocket.cc
+save 11-player-name.patch src/xenia/kernel/xam/user_profile.h
 save 09-system-link.patch 'src/xenia/net/*.cc' 'src/xenia/net/*.h'
 save 10-framebuffers.patch src/xenia/gpu/vulkan/vulkan_render_target_cache.cc src/xenia/gpu/vulkan/vulkan_render_target_cache.h
 # nothing left out

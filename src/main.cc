@@ -75,7 +75,7 @@ constexpr char kUsage[] =
     "      --only-players       leaves every device that no --player names alone, and hears the others with another\n"
     "                           window in front\n"
     "      --windowed           starts in a window rather than fullscreen\n"
-    "      --set NAME=VALUE     system_link=off, lan_peers=ADDRESS,ADDRESS or one of xenia's own settings\n"
+    "      --set NAME=VALUE     system_link=off, lan_peers=ADDRESS,ADDRESS, player_name=NAME or one of xenia's own settings\n"
     "  xenia-pogue settings                     what --set takes besides xenia's own settings, as JSON\n"
     "  xenia-pogue version\n";
 
@@ -86,6 +86,7 @@ struct Launch {
   std::string patches;
   std::string players;
   std::string lan_peers;
+  std::string player_name;
   std::vector<std::string> settings;
   bool windowed = false;
   bool only_players = false;
@@ -421,6 +422,11 @@ class Game {
       }
       if (xuid) {
         profiles->Login(xuid, slot, false);
+        // The account keeps its own name, by which it is found the next time
+        if (auto* profile = profiles->GetProfile(slot); profile && !slot && !launch_.player_name.empty()) {
+          profile->set_shown_name(launch_.player_name);
+          XELOGI("Player 1 is called {}", launch_.player_name);
+        }
       }
     }
   }
@@ -509,6 +515,8 @@ int PrintSettings() {
        "Where else to look for them: addresses or names, separated by commas, each with :PORT if it isn't 36020"},
       {"only_players", "off", nullptr,
        "As --only-players: devices that no --player names are left alone, and the others are heard with another window in front"},
+      {"player_name", "", "NAME",
+       "What player 1 is called in games: up to 15 letters without accents, digits and single spaces, a letter first"},
   };
   rapidjson::StringBuffer out;
   rapidjson::PrettyWriter<rapidjson::StringBuffer> json(out);
@@ -596,6 +604,11 @@ int Main(std::vector<std::string> args) {
       launch.only_players = value.ends_with("on");
     } else if (arg == "--set" && value.starts_with("lan_peers=")) {
       launch.lan_peers = value.substr(value.find('=') + 1);
+    } else if (arg == "--set" && value.starts_with("player_name=")) {
+      launch.player_name = value.substr(value.find('=') + 1);
+      if (!launch.player_name.empty() && !xe::kernel::xam::ProfileManager::IsGamertagValid(launch.player_name)) {
+        return usage();
+      }
     } else if (arg == "--set") {
       launch.settings.push_back(value);
     } else if (arg == "--icons") {

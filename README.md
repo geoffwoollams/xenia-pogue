@@ -29,7 +29,7 @@ xenia-pogue launch PATH                  # shows the game, returns when it ends
     --player DEVICE=N    gives a controller's id, or keyboard, to player N; the rest are player 1's
     --only-players       leaves every device that no --player names alone, for several copies with a player each
     --windowed           starts in a window rather than full screen
-    --set NAME=VALUE     system_link=off, lan_peers=ADDRESS,ADDRESS or one of xenia's own settings
+    --set NAME=VALUE     system_link=off, lan_peers=ADDRESS,ADDRESS, player_name=NAME or one of xenia's own settings
 ```
 
 `PATH` is a disc image (`.iso`, `.zar`), a folder with a `default.xex` in it, a Games on Demand or Xbox Live Arcade

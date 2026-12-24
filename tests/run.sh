@@ -75,8 +75,15 @@ for value in on off; do
     XENIA_POGUE_DATA=$work "$bin/xenia-pogue" launch /nonexistent --only-players --set only_players=$value > /dev/null 2>&1
     [ $? = 1 ] || bad "only_players=$value"
 done
+for value in "Player 2" Abcdefghijklmno ""; do
+    XENIA_POGUE_DATA=$work "$bin/xenia-pogue" launch /nonexistent --set player_name="$value" > /dev/null 2>&1
+    [ $? = 1 ] || bad "player_name=$value"
+done
+for value in Abcdefghijklmnop "2 players" "Two  spaces" Zoë; do
+    "$bin/xenia-pogue" launch /nonexistent --set player_name="$value" > /dev/null 2>&1; [ $? = 2 ] || bad "a name that no profile can have: $value"
+done
 "$bin/xenia-pogue" settings | python3 -c 'import json, sys
-assert {s["name"] for s in json.load(sys.stdin)} == {"system_link", "lan_peers", "only_players"}' || bad "the settings"
+assert {s["name"] for s in json.load(sys.stdin)} == {"system_link", "lan_peers", "only_players", "player_name"}' || bad "the settings"
 tests/players.py "$bin"; status=$?
 if [ $status = 77 ]; then echo "(not tried: a player each, which needs a C compiler and user namespaces)"
 elif [ $status != 0 ]; then bad "a player each"; fi
