@@ -594,7 +594,6 @@ Field
 Filigree
 Finch
 Fir
-Fireball
 Firebird
 Firecrest
 Firefly
@@ -855,7 +854,6 @@ Kalanchoe
 Kale
 Kalimba
 Kangaroo
-Kanuka
 Kapok
 Karate
 Kauri
@@ -865,7 +863,6 @@ Keel
 Keepsake
 Kelp
 Kelpie
-Kereru
 Kestrel
 Ketch
 Kettle
@@ -884,10 +881,8 @@ Kittiwake
 Knapsack
 Koala
 Koi
-Kokako
 Kookaburra
 Korimako
-Kowhai
 Krill
 Krypton
 Laburnum
@@ -994,7 +989,6 @@ Mangosteen
 Mangrove
 Manor
 Mansion
-Manuka
 Maple
 Marathon
 Marble

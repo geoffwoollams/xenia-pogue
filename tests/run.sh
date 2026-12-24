@@ -68,7 +68,8 @@ for kind in cable vpn; do
 done
 
 # Two computers whose players have the same name: it goes to the one that was there first, or else to the one with the lower number.
-# Each console is COMPUTER:NUMBER:NAME:PLAYERS:WAIT, and what they are called in the end is EXPECTED
+# Each console is COMPUTER:NUMBER:NAME:PLAYERS:WAIT, and what they are called in the end is EXPECTED.
+# (Of more than two, only the one that keeps the name is certain: the others' numbers go by who hears whom first)
 named() { # cable|vpn EXPECTED CONSOLE...
     local kind=$1 expected=$2 got; shift 2
     got=$(unshare --map-current-user --keep-caps -n bash -c '
@@ -100,6 +101,7 @@ named() { # cable|vpn EXPECTED CONSOLE...
         wait "${consoles[@]}"
         cat "$work"/* | paste -sd"|"
         rm -r "$work"' - "$PWD/$bin/xenia-pogue-network-test" $kind "$@")
+    [ $# -le 2 ] || got=${got%%|*}$(tr '|' '\n' <<< "|${got#*|}" | sort | paste -sd'|')
     if [ "$got" = none ]; then echo "(not tried: equal names over a VPN, which needs WireGuard)"
     elif [ "$got" != "$expected" ]; then bad "equal names ($kind, $*): $got, not $expected"; fi
 }
