@@ -12,43 +12,30 @@ It has the same title bar and in-game menu as Pogue's other runners. View+B on a
 menu button opens the menu: pause, volume, screenshot and quit. In full screen the title bar slides down when the mouse
 reaches the top.
 
-It is one program of about 28 MB (8 MB to download) for 64-bit Linux (glibc 2.35 or later), and needs a graphics card with Vulkan.
+It is one program of about 28 MB for 64-bit Linux (glibc 2.35 or later), and needs a graphics card with Vulkan.
 There is one for x86_64 and one for ARM64. The ARM64 one has only been tried under emulation so far, not on an ARM computer.
 
 ## Using it
 
 ```
-xenia-pogue info PATH [--icons FOLDER]   # the games at PATH: names, ids, discs, icons (JSON), without starting them
-xenia-pogue patches TITLE_ID HASH        # the patches for that build of a game (JSON)
-xenia-pogue controllers                  # the controllers plugged in (JSON)
-xenia-pogue settings                     # what --set takes besides xenia's own settings (JSON)
-xenia-pogue launch PATH                  # shows the game, returns when it ends
-    --title NAME         the window's title
-    --disc PATH          a disc of the game's set, in order; once for each
-    --patch NAME         turns a patch on; once for each
-    --player DEVICE=N    gives a controller's id, or keyboard, to player N; the rest are player 1's
-    --only-players       leaves every device that no --player names alone, for several copies with a player each
-    --windowed           starts in a window rather than full screen
-    --set NAME=VALUE     system_link=off, lan_peers=ADDRESS,ADDRESS, player_name=NAME or one of xenia's own settings
+xenia-pogue launch "My Game.iso"
 ```
 
-`PATH` is a disc image (`.iso`, `.zar`), a folder with a `default.xex` in it, a Games on Demand or Xbox Live Arcade
-package. `info` also takes a folder with any of those somewhere inside, and gives each game's own `path` for `launch`. F11 or Alt+Enter goes in and out of full screen.
+It takes a disc image (`.iso`, `.zar`), a folder with a `default.xex` in it, or a Games on Demand or Xbox Live Arcade package.
+F11 or Alt+Enter goes in and out of full screen.
 
-Saves, profiles, shader caches and `log.txt` live in `~/.local/share/xenia-pogue/`, or in the folder `XENIA_POGUE_DATA`
-names. Game patches are read from `patches/` there.
+The [wiki](https://github.com/geoffwoollams/xenia-pogue/wiki) has the rest:
 
-## Playing with others
+- [Using it without Pogue](https://github.com/geoffwoollams/xenia-pogue/wiki/Using-it-without-Pogue): every command and option, games on several discs, controllers, the keyboard, folders
+- [Settings](https://github.com/geoffwoollams/xenia-pogue/wiki/Settings): resolution, language and the others, game patches
+- [Playing together](https://github.com/geoffwoollams/xenia-pogue/wiki/Playing-together)
+- [Troubleshooting](https://github.com/geoffwoollams/xenia-pogue/wiki/Troubleshooting)
 
-Games with System Link find other computers by themselves on a local network and over a VPN such as Tailscale: start the game on
-each, and choose System Link in its menu. If one isn't found, `--set lan_peers=` takes its address or name, or several with commas
-between them; naming it on one of the two is enough. In a match the game goes on while the menu is open. A firewall has to let UDP
-ports 36020 to 36036 in. `--set system_link=off` turns it off.
+## Playing together
 
-Each player has a name, such as "Otter", which is drawn from a list the first time and stays the same after that. `--set player_name=`
-gives another: up to 15 letters without accents, digits and single spaces, a letter first. With several players at one computer, the
-others have their number after it, such as "Otter 2". If somebody else on the network has the same name, one of the two gets a number
-until the game is closed.
+Games with System Link find other computers by themselves, on the same network or over a VPN such as Tailscale: start the game on
+each, and choose System Link in its menu. A firewall has to let UDP ports 36020 to 36036 in.
+[More about it](https://github.com/geoffwoollams/xenia-pogue/wiki/Playing-together)
 
 ## Licences
 
