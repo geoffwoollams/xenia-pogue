@@ -34,7 +34,18 @@ H
 }
 inside() { # IMAGE COMMANDS
     docker run --rm --init --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME="$PWD/build/cargo" -e CARGO_NET_OFFLINE=true \
-        -v "$PWD:$PWD" -v "$PWD/upstream:$PWD/upstream:ro" -w "$PWD" "$1" bash -euo pipefail -c "export PATH=/opt/cargo/bin:\$PATH; $2"
+        -e RUSTFLAGS="--remap-path-prefix=$PWD/=" -v "$PWD:$PWD" -v "$PWD/upstream:$PWD/upstream:ro" -w "$PWD" "$1" bash -euo pipefail -c "export PATH=/opt/cargo/bin:\$PATH; $2"
+}
+
+finished() { # PROGRAM: no folder of whoever builds it may be in it
+    local folder
+    for folder in "$PWD" "${HOME%/}"; do
+        if [ -n "$folder" ] && grep -aqF -- "$folder" "$1"; then
+            echo "$1 has the path of a folder on this computer in it: $folder" >&2
+            exit 1
+        fi
+    done
+    ls -l "$1"
 }
 
 for arch; do
@@ -43,7 +54,7 @@ for arch; do
         [ $kind = fast ] && tests="xenia-pogue-network-test xenia-pogue-names-test xenia-pogue-players-test" || tests=
         compile xenia-pogue-build build/$kind "xenia-pogue $tests"
         inside xenia-pogue-build "llvm-strip-21 -o dist/xenia-pogue build/$kind/bin/Linux/xenia-pogue"
-        ls -l dist/xenia-pogue
+        finished dist/xenia-pogue
     else
         docker build -q -t xenia-pogue-build-arm64 docker/arm64 >/dev/null
         out=build/$kind-aarch64 image=xenia-pogue-build-arm64
@@ -55,6 +66,6 @@ for arch; do
             -DXENIA_HOST_SHADER_CC="$PWD/build/$kind/host_tools/xenia-shader-cc" \
             -DPOGUE_OVERLAY_LIBRARY="$PWD/$out/cargo/aarch64-unknown-linux-gnu/release/libpogue_overlay.a"
         inside $image "llvm-strip-21 -o dist/xenia-pogue-aarch64 $out/bin/Linux/xenia-pogue"
-        ls -l dist/xenia-pogue-aarch64
+        finished dist/xenia-pogue-aarch64
     fi
 done

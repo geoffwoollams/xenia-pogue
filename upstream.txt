@@ -212,12 +212,13 @@ SDL_GameControllerDB https://github.com/mdqinc/SDL_GameControllerDB.git 3fcd764d
     /*
     !/gamecontrollerdb.txt
     !/LICENSE
-# It has no commits yet, so it is a copy of a folder beside this one, told by a checksum of its files. Once it has, put its
-# address and commit here.
-pogue-overlay ../pogue-overlay sha256:b16403ffc9e202946e894a328a07fe2f393d3f1c56fe8fb803683fcf23bc0860
-    /build/
-    /core/target/
-    /dist/
-    __pycache__/
+pogue-overlay https://github.com/geoffwoollams/pogue-overlay.git 2c1f1b67bf8a076c742dbbb9edf3572282ba9d56
+    # not built
+    /demo/
+    /docker/
+    /docs/
+    /examples/
+    /scripts/
+    /tests/
 # The crates pogue-overlay's core/Cargo.lock names, as cargo vendor writes them. Each has its licence with it
 crates https://crates.io pogue-overlay/core/Cargo.lock

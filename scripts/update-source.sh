@@ -23,9 +23,6 @@ left_out() { # NAME: its patterns
     echo '.git*'
     awk -v name="$1" '/^[^#[:space:]]/ { on = $1 == name; next } on && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); print }' upstream.txt
 }
-sum() { # FOLDER: of all its files' names and contents
-    (cd "$1" && find . -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
-}
 record() { # NAME COMMIT
     [ -n "$check" ] || sed -i -E "s|^($1 [^ ]+) .*|\1 $2|" upstream.txt
 }
@@ -53,13 +50,6 @@ while read -r name url commit; do
             image=$(docker build -q docker)
             docker run --rm --init -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/tmp/cargo -v "$PWD/upstream:/upstream:ro" -v "$work:/work" \
                 "$image" /opt/cargo/bin/cargo vendor -q --locked --versioned-dirs --manifest-path "/upstream/${commit%.lock}.toml" /work/new > /dev/null < /dev/null ;;
-        pogue-overlay)
-            [ -d "$url" ] || { echo "$url isn't there" >&2; exit 1; }
-            left_out "$name" > "$work/exclude"
-            rsync -rlE --exclude-from="$work/exclude" "$url/" "$work/new/"
-            is=sha256:$(sum "$work/new")
-            if [ -n "$check" ] && [ "$is" != "$commit" ]; then echo "  $url isn't the one upstream.txt has"; differs=1; fi
-            record "$name" "$is" ;;
         *)
             git init -q --bare "$work/git"
             # the files as they are in the commit, whatever attributes they or this computer have
