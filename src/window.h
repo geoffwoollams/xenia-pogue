@@ -3,16 +3,20 @@
 
 #include <atomic>
 #include <cstdint>
+#include <vector>
+
+#include <SDL3/SDL_events.h>
 
 #include "xenia/ui/window.h"
 #include "xenia/ui/windowed_app_context.h"
 
-struct SDL_Window;
-union SDL_Event;
-
 namespace pogue {
 
 class Menu;
+
+// Whether the window is to be part of another program's, POGUE_WINDOW_PARENT (an X11 window's number). That program then decides
+// where it is, how large, and when it has the keyboard
+bool InAnotherWindow();
 
 // Runs what xenia asks to have done on the UI thread, and the window's events.
 class AppContext final : public xe::ui::WindowedAppContext {
@@ -31,7 +35,9 @@ class GameWindow final : public xe::ui::Window {
   ~GameWindow() override;
 
   // Called before the window opens
-  static void SetApp(const char* name, const char* id, bool windowed, Menu* menu);
+  // only_players: controllers are the menu's once they are opened as a player's, and are heard with another window in front.
+  // Without keyboard the keyboard, the mouse and touch do nothing
+  static void SetApp(const char* name, const char* id, bool windowed, Menu* menu, bool only_players, bool keyboard);
 
   void HandleEvent(const SDL_Event& event);
   // How many milliseconds may pass before Update
@@ -53,6 +59,7 @@ class GameWindow final : public xe::ui::Window {
   void RequestPaintAfterImpl(uint32_t milliseconds) override;
 
  private:
+  bool EnterParent();
   void UpdateSize();
   void HandleKey(const SDL_Event& event);
   void UpdateFocus();
@@ -61,6 +68,7 @@ class GameWindow final : public xe::ui::Window {
   std::atomic<bool> paint_requested_{false};
   std::atomic<uint64_t> paint_at_{0};
   bool focused_ = false;
+  std::vector<SDL_JoystickID> new_pads_;
   uint64_t mouse_moved_at_ = 0;
   bool mouse_hidden_ = false;
 };

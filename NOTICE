@@ -2,7 +2,7 @@ xenia-pogue
 Copyright (C) 2026 Geoff Woollams
 https://github.com/geoffwoollams/xenia-pogue
 
-Geoff Woollams's own work in xenia-pogue (src/, scripts/, docker/, icons/, .github/ and the changes in patches/) is
+Geoff Woollams's own work in xenia-pogue (src/, tests/, scripts/, docker/, icons/, .github/ and the changes in patches/) is
 licensed under the GNU General Public License, version 3 or (at your option)
 any later version (COPYING).
 

@@ -1,8 +1,16 @@
 diff --git a/src/xenia/hid/input_system.cc b/src/xenia/hid/input_system.cc
-index 7191635261..a4e7077d89 100644
+index 7191635261..25cf2a001a 100644
 --- a/src/xenia/hid/input_system.cc
 +++ b/src/xenia/hid/input_system.cc
-@@ -42,6 +42,28 @@ DEFINE_transient_string(
+@@ -12,6 +12,7 @@
+ #include <algorithm>
+ #include <cstdlib>
+ #include <cstring>
++#include <optional>
+ 
+ #include "xenia/hid/input_system.h"
+ 
+@@ -42,6 +43,41 @@ DEFINE_transient_string(
      "across out-of-process relaunch. Not persisted.",
      "HID");
  
@@ -13,7 +21,14 @@ index 7191635261..a4e7077d89 100644
 +    "controllers have #2, #3 and so on after the stable_id from the second.",
 +    "HID");
 +
-+uint32_t DevicePlayerSlot(std::string_view id) {
++DEFINE_transient_bool(
++    only_players, false,
++    "Devices that device_players doesn't list are left alone rather than "
++    "player 1's.",
++    "HID");
++
++// The slot device_players gives the device, if it does.
++std::optional<uint32_t> DevicePlayerSlot(std::string_view id) {
 +  std::string_view list = cvars::device_players;
 +  while (!list.empty()) {
 +    const std::string_view entry = list.substr(0, list.find(';'));
@@ -25,13 +40,19 @@ index 7191635261..a4e7077d89 100644
 +      return slot < XUserMaxUserCount ? slot : 0;
 +    }
 +  }
-+  return 0;
++  return std::nullopt;
++}
++
++bool OnlyPlayers() { return cvars::only_players; }
++
++bool DeviceWanted(std::string_view id) {
++  return !cvars::only_players || DevicePlayerSlot(id);
 +}
 +
  InputSystem::InputSystem(xe::ui::Window* window) : window_(window) {
  #ifdef XE_PLATFORM_WIN32
    portal_ = std::make_unique<HardwarePortal>();
-@@ -541,9 +563,7 @@ void InputSystem::ReconcileBindings() {
+@@ -541,9 +577,7 @@ void InputSystem::ReconcileBindings() {
      detached->display_name = l.info.display_name;
    }
  
@@ -42,7 +63,7 @@ index 7191635261..a4e7077d89 100644
    for (const LiveDevice* l : unbound) {
      if (!l->info.auto_bind) {
        continue;
-@@ -551,29 +571,17 @@ void InputSystem::ReconcileBindings() {
+@@ -551,29 +585,10 @@ void InputSystem::ReconcileBindings() {
      if (!l->info.stable_id.empty() && dismissed_ids_.count(l->info.stable_id)) {
        continue;
      }
@@ -51,13 +72,7 @@ index 7191635261..a4e7077d89 100644
 -        if (b.driver == l->driver) {
 -          return false;
 -        }
-+    // Alike controllers are told apart by the order they were found in.
-+    uint32_t alike = 1;
-+    for (const auto& other : live) {
-+      if (&other != l && other.info.stable_id == l->info.stable_id &&
-+          other.info.driver_slot < l->info.driver_slot) {
-+        ++alike;
-       }
+-      }
 -      return true;
 -    };
 -    uint32_t slot = XUserMaxUserCount;
@@ -73,19 +88,63 @@ index 7191635261..a4e7077d89 100644
 -      }
 -    }
 -    if (slot == XUserMaxUserCount) {
--      continue;
++    if (!DeviceWanted(l->info.stable_id)) {
+       continue;
      }
-+    const uint32_t slot = DevicePlayerSlot(
-+        alike == 1 ? l->info.stable_id
-+                   : l->info.stable_id + "#" + std::to_string(alike));
++    const uint32_t slot = DevicePlayerSlot(l->info.stable_id).value_or(0);
      // A device that left the slot gives it up, and is placed like a new one if
      // it returns.
      auto& bindings = slot_bindings_[slot];
+diff --git a/src/xenia/hid/input_system.h b/src/xenia/hid/input_system.h
+index b99da7385c..0009a896cd 100644
+--- a/src/xenia/hid/input_system.h
++++ b/src/xenia/hid/input_system.h
+@@ -33,6 +33,11 @@ class Window;
+ namespace xe {
+ namespace hid {
+ 
++// Whether only the devices that device_players names are used.
++bool OnlyPlayers();
++// Whether device_players names the device, or no device has to be named.
++bool DeviceWanted(std::string_view id);
++
+ class InputSystem {
+  public:
+   explicit InputSystem(xe::ui::Window* window);
 diff --git a/src/xenia/hid/sdl/sdl_input_driver.cc b/src/xenia/hid/sdl/sdl_input_driver.cc
-index b80b7799c1..f61da7413a 100644
+index b80b7799c1..89db936c94 100644
 --- a/src/xenia/hid/sdl/sdl_input_driver.cc
 +++ b/src/xenia/hid/sdl/sdl_input_driver.cc
-@@ -217,7 +217,10 @@ void SDLInputDriver::SDLEventThread(std::promise<X_STATUS> init_result) {
+@@ -20,6 +20,7 @@
+ #include <fstream>
+ #include <sstream>
+ #include <string_view>
++#include <tuple>
+ 
+ #include "xenia/base/clock.h"
+ #include "xenia/base/cvar.h"
+@@ -27,6 +28,7 @@
+ #include "xenia/base/logging.h"
+ #include "xenia/base/threading.h"
+ #include "xenia/helper/sdl/sdl_helper.h"
++#include "xenia/hid/input_system.h"
+ #include "xenia/ui/virtual_key.h"
+ #include "xenia/ui/window.h"
+ 
+@@ -41,6 +43,7 @@ UPDATE_from_path(mappings_file, 2026, 5, 21, 12, "gamecontrollerdb.txt");
+ 
+ namespace xe {
+ namespace hid {
++
+ namespace sdl {
+ 
+ #if XE_PLATFORM_WIN32
+@@ -213,11 +216,15 @@ void SDLInputDriver::SDLEventThread(std::promise<X_STATUS> init_result) {
+   sdl_gamepad_initialized_ = true;
+ 
+   LoadGameControllerDB();
++  AddFirstControllers();
+ 
    init_result.set_value(X_STATUS_SUCCESS);
  
    while (!sdl_thread_should_exit_.load(std::memory_order_acquire)) {
@@ -97,7 +156,7 @@ index b80b7799c1..f61da7413a 100644
      xe::threading::Sleep(std::chrono::milliseconds(8));
    }
  
-@@ -679,8 +682,8 @@ void SDLInputDriver::HandleEvent(const SDL_Event& event) {
+@@ -679,8 +686,8 @@ void SDLInputDriver::HandleEvent(const SDL_Event& event) {
    assert(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, SDL_EVENT_FIRST,
                          SDL_EVENT_LAST) < 0xFFFF);
  
@@ -108,8 +167,263 @@ index b80b7799c1..f61da7413a 100644
      SDL_FlushEvents(SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_FINGER_DOWN - 1);
      sdl_events_unflushed_ = 0;
    }
+@@ -708,8 +715,24 @@ void SDLInputDriver::HandleEvent(const SDL_Event& event) {
+       }
+       break;
+     }
++    case SDL_EVENT_JOYSTICK_REMOVED:
++      SDL_LockJoysticks();
++      for (KnownController& known : known_controllers_) {
++        if (known.id == event.jdevice.which) {
++          known.id = 0;
++        }
++      }
++      std::erase_if(waiting_controllers_, [&](const KnownController& each) {
++        return each.id == event.jdevice.which;
++      });
++      SDL_UnlockJoysticks();
++      break;
+     case SDL_EVENT_GAMEPAD_ADDED:
+-      OnControllerDeviceAdded(event);
++      SDL_LockJoysticks();
++      if (first_controllers_added_) {
++        OnControllerDeviceAdded(event.gdevice.which);
++      }
++      SDL_UnlockJoysticks();
+       break;
+     case SDL_EVENT_GAMEPAD_REMOVED:
+       OnControllerDeviceRemoved(event);
+@@ -727,9 +750,206 @@ void SDLInputDriver::HandleEvent(const SDL_Event& event) {
+   return;
+ }
+ 
+-void SDLInputDriver::OnControllerDeviceAdded(const SDL_Event& event) {
++static std::string ReadLine(const std::string& path) {
++  std::ifstream file(path);
++  std::string line;
++  std::getline(file, line);
++  return line;
++}
++
++// The digits at the end of a device file's name.
++static std::pair<std::string_view, uint64_t> SplitDevicePath(
++    std::string_view path) {
++  const size_t end = path.find_last_not_of("0123456789");
++  const size_t digits = end == std::string_view::npos ? 0 : end + 1;
++  uint64_t number = 0;
++  for (const char digit : path.substr(digits)) {
++    number = number * 10 + uint64_t(digit - '0');
++  }
++  return {path.substr(0, digits), number};
++}
++
++void SDLInputDriver::AddFirstControllers() {
++  SDL_LockJoysticks();
++  int count = 0;
++  SDL_JoystickID* const ids = SDL_GetGamepads(&count);
++  const auto path = [](SDL_JoystickID id) -> std::string {
++    const char* path = SDL_GetGamepadPathForID(id);
++    return path ? path : "";
++  };
++  if (ids) {
++    std::stable_sort(ids, ids + count, [&](SDL_JoystickID a, SDL_JoystickID b) {
++      const std::string a_path = path(a), b_path = path(b);
++      return SplitDevicePath(a_path) < SplitDevicePath(b_path);
++    });
++    for (int i = 0; i < count; ++i) {
++      OnControllerDeviceAdded(ids[i]);
++    }
++    SDL_free(ids);
++  }
++  first_controllers_added_ = true;
++  SDL_UnlockJoysticks();
++}
++
++std::vector<SDLInputDriver::KnownController*> SDLInputDriver::UnpluggedLike(
++    const KnownController& found) {
++  std::vector<KnownController*> unplugged;
++  for (KnownController& known : known_controllers_) {
++    if (!known.id && known.guid == found.guid &&
++        (known.unique.empty() || found.unique.empty() ||
++         known.unique == found.unique)) {
++      unplugged.push_back(&known);
++    }
++  }
++  return unplugged;
++}
++
++std::vector<SDLInputDriver::KnownController> SDLInputDriver::IdentifyController(
++    SDL_JoystickID id) {
++  KnownController found = {};
++  found.id = id;
++  char guid[33] = {};
++  SDL_GUIDToString(SDL_GetJoystickGUIDForID(id), guid, sizeof(guid));
++  found.guid = guid;
++  const char* path = SDL_GetGamepadPathForID(id);
++  found.file = path ? path : "";
++#if XE_PLATFORM_LINUX
++  // What the kernel says of it, which takes no opening of the device.
++  const std::string name = std::filesystem::path(found.file).filename();
++  if (name.starts_with("event")) {
++    const std::string device = "/sys/class/input/" + name + "/device/";
++    found.unique = ReadLine(device + "uniq");
++    found.port = ReadLine(device + "phys");
++  } else if (name.starts_with("hidraw")) {
++    std::ifstream file("/sys/class/hidraw/" + name + "/device/uevent");
++    for (std::string line; std::getline(file, line);) {
++      if (line.starts_with("HID_UNIQ=")) {
++        found.unique = line.substr(9);
++      } else if (line.starts_with("HID_PHYS=")) {
++        found.port = line.substr(9);
++      }
++    }
++  }
++#endif  // XE_PLATFORM_LINUX
++
++  if (found.unique.find_first_not_of("0:-. ") == std::string::npos) {
++    // It has none, and says zeros.
++    found.unique.clear();
++  }
++
++  std::vector<KnownController> named;
++  const auto give_back = [&](KnownController& known,
++                             const KnownController& now) {
++    const uint32_t number = known.number;
++    known = now;
++    known.number = number;
++    named.push_back(known);
++  };
++  const auto add_new = [&](KnownController now) {
++    now.number = 1 + uint32_t(std::count_if(
++                         known_controllers_.begin(), known_controllers_.end(),
++                         [&](const auto& known) {
++                           return known.guid == now.guid;
++                         }));
++    known_controllers_.push_back(now);
++    named.push_back(now);
++  };
++  // The only one that fits, if there is just one.
++  const std::vector<KnownController*> unplugged = UnpluggedLike(found);
++  const auto only = [&](auto fits) -> KnownController* {
++    const auto first = std::find_if(unplugged.begin(), unplugged.end(), fits);
++    if (first == unplugged.end() ||
++        std::find_if(first + 1, unplugged.end(), fits) != unplugged.end()) {
++      return nullptr;
++    }
++    return *first;
++  };
++  KnownController* same =
++      found.unique.empty() ? nullptr : only([&](const KnownController* known) {
++        return known->unique == found.unique;
++      });
++  if (!same && !found.port.empty()) {
++    same = only([&](const KnownController* known) {
++      return known->unique == found.unique && known->port == found.port;
++    });
++  }
++  if (same) {
++    give_back(*same, found);
++  } else if (unplugged.empty()) {
++    add_new(found);
++  } else if (!OnlyPlayers()) {
++    give_back(*unplugged.front(), found);
++  } else {
++    // Any choice could give a player another's controller.
++    waiting_controllers_.push_back(found);
++  }
++
++  // Once as many are back as were unplugged, they have the order of before, by
++  // where they are plugged in, as when a hub was moved.
++  for (size_t i = 0; i < waiting_controllers_.size();) {
++    const std::vector<KnownController*> gone =
++        UnpluggedLike(waiting_controllers_[i]);
++    std::vector<KnownController> back;
++    for (const KnownController& each : waiting_controllers_) {
++      if (each.guid == waiting_controllers_[i].guid) {
++        back.push_back(each);
++      }
++    }
++    if (back.size() < gone.size()) {
++      ++i;
++      continue;
++    }
++    std::vector<KnownController*> before = gone;
++    std::stable_sort(before.begin(), before.end(),
++                     [](const KnownController* a, const KnownController* b) {
++                       return std::tie(a->port, a->number) <
++                              std::tie(b->port, b->number);
++                     });
++    std::stable_sort(back.begin(), back.end(),
++                     [](const KnownController& a, const KnownController& b) {
++                       return std::pair(a.port, SplitDevicePath(a.file)) <
++                              std::pair(b.port, SplitDevicePath(b.file));
++                     });
++    for (size_t each = 0; each < back.size(); ++each) {
++      if (each < before.size()) {
++        give_back(*before[each], back[each]);
++      } else {
++        add_new(back[each]);
++      }
++    }
++    std::erase_if(waiting_controllers_, [&](const KnownController& each) {
++      return each.guid == back[0].guid;
++    });
++    i = 0;
++  }
++  return named;
++}
++
++void SDLInputDriver::OnControllerDeviceAdded(SDL_JoystickID id) {
++  const std::vector<KnownController> named = IdentifyController(id);
++  for (const KnownController& known : named) {
++    OpenController(known);
++  }
++  if (std::none_of(named.begin(), named.end(),
++                   [&](const auto& known) { return known.id == id; })) {
++    XELOGI(
++        "SDL OnControllerDeviceAdded: may be any of several that were "
++        "unplugged, waiting for the others");
++  }
++}
++
++void SDLInputDriver::OpenController(const KnownController& known) {
++  const SDL_JoystickID id = known.id;
++  const std::string stable_id =
++      known.number == 1 ? known.guid
++                        : known.guid + "#" + std::to_string(known.number);
++  if (!DeviceWanted(stable_id)) {
++    XELOGI("SDL OnControllerDeviceAdded: {} is no player's, left alone",
++           stable_id);
++    return;
++  }
+   // Open the controller.
+-  const auto controller = SDL_OpenGamepad(event.gdevice.which);
++  const auto controller = SDL_OpenGamepad(id);
+   if (!controller) {
+     assert_always();
+     return;
+@@ -777,6 +997,7 @@ void SDLInputDriver::OnControllerDeviceAdded(const SDL_Event& event) {
+     auto& state = controllers_.at(user_id);
+     state = {controller, {}};
+     state.xinput_slot = xinput_slot;
++    state.stable_id = stable_id;
+     // XInput seems to start with packet_number = 1 .
+     state.state_changed = true;
+     UpdateXCapabilities(state);
+@@ -1045,10 +1266,7 @@ std::vector<InputDeviceInfo> SDLInputDriver::EnumerateDevices() {
+     const char* name = GetDeviceName(sdl);
+     auto* joystick = SDL_GetGamepadJoystick(sdl);
+     if (joystick) {
+-      char guid_buf[33] = {};
+-      SDL_GUIDToString(SDL_GetJoystickGUID(joystick), guid_buf,
+-                       sizeof(guid_buf));
+-      info.stable_id = guid_buf;
++      info.stable_id = controllers_.at(i).stable_id;
+       info.subtype =
+           SdlTypeToXInputSubType(SDL_GetJoystickType(joystick), name);
+       if (controllers_.at(i).xinput_slot >= 0) {
 diff --git a/src/xenia/hid/sdl/sdl_input_driver.h b/src/xenia/hid/sdl/sdl_input_driver.h
-index 4d1c6d3f80..d0fdc3b216 100644
+index 4d1c6d3f80..f1ae7cf9f4 100644
 --- a/src/xenia/hid/sdl/sdl_input_driver.h
 +++ b/src/xenia/hid/sdl/sdl_input_driver.h
 @@ -22,7 +22,7 @@
@@ -121,3 +435,53 @@ index 4d1c6d3f80..d0fdc3b216 100644
  #define HID_SDL_THUMB_THRES 0x4E00
  #define HID_SDL_TRIGG_THRES 0x1F
  #define HID_SDL_REPEAT_DELAY 400
+@@ -64,6 +64,7 @@ class SDLInputDriver final : public InputDriver {
+     int xinput_slot = -1;
+     X_INPUT_CAPABILITIES native_caps = {};
+     bool native_mode = true;
++    std::string stable_id;
+ 
+     bool native() const {
+       return xinput_slot >= 0 && native_mode && native_caps.type;
+@@ -86,8 +87,29 @@ class SDLInputDriver final : public InputDriver {
+     uint32_t repeat_time;
+   };
+ 
++  // A controller seen since the start, still plugged in or not.
++  struct KnownController {
++    SDL_JoystickID id;  // 0 while it is unplugged
++    std::string guid;
++    std::string unique;  // its own serial number or address, if it has one
++    std::string port;    // where it is plugged in
++    std::string file;    // its device file
++    uint32_t number;     // among those with the same GUID, from 1
++  };
++
+   void HandleEvent(const SDL_Event& event);
+-  void OnControllerDeviceAdded(const SDL_Event& event);
++  // Takes in the controllers there are at the start, in the order of their
++  // device files, which is the same in every process.
++  void AddFirstControllers();
++  // Takes in a controller. One that returns gets the number it had. With
++  // only_players one waits while it may be any of several that are unplugged.
++  // Returns those that have their number now, besides this one also others that
++  // had to wait.
++  std::vector<KnownController> IdentifyController(SDL_JoystickID id);
++  // Those that are unplugged and may be this one.
++  std::vector<KnownController*> UnpluggedLike(const KnownController& found);
++  void OnControllerDeviceAdded(SDL_JoystickID id);
++  void OpenController(const KnownController& known);
+   void OnControllerDeviceRemoved(const SDL_Event& event);
+   void OnControllerDeviceAxisMotion(const SDL_Event& event);
+   void OnControllerDeviceButtonChanged(const SDL_Event& event);
+@@ -111,6 +133,10 @@ class SDLInputDriver final : public InputDriver {
+   std::thread sdl_thread_;
+   std::atomic<bool> sdl_thread_should_exit_;
+   std::array<ControllerState, HID_SDL_USER_COUNT> controllers_;
++  // All under SDL_LockJoysticks
++  std::vector<KnownController> known_controllers_;
++  std::vector<KnownController> waiting_controllers_;
++  bool first_controllers_added_ = false;
+   std::mutex keystroke_mutex_;
+   std::array<KeystrokeState, HID_SDL_USER_COUNT> keystroke_states_;
+ };

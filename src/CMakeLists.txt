@@ -12,17 +12,18 @@ add_executable(xenia-pogue
 )
 target_compile_definitions(xenia-pogue PRIVATE XENIA_POGUE_VERSION="${XENIA_POGUE_VERSION}")
 target_include_directories(xenia-pogue PRIVATE ${PROJECT_SOURCE_DIR}/third_party/rapidjson/include)
-target_link_libraries(xenia-pogue PRIVATE
+set(XENIA_POGUE_LIBRARIES
   xenia-apu xenia-apu-sdl xenia-base xenia-core xenia-cpu xenia-gpu xenia-gpu-vulkan
   xenia-helper-sdl xenia-hid xenia-hid-keyboard xenia-hid-sdl xenia-kernel
   xenia-patcher xenia-ui xenia-ui-vulkan xenia-vfs
   capstone fmt glslang-spirv imgui libavcodec libavutil mspack snappy xxhash pogue-overlay-sdl3 SDL3 X11 xcb X11-xcb
 )
 if(XE_TARGET_X86_64)
-  target_link_libraries(xenia-pogue PRIVATE xenia-cpu-backend-x64)
+  list(APPEND XENIA_POGUE_LIBRARIES xenia-cpu-backend-x64)
 else()
-  target_link_libraries(xenia-pogue PRIVATE xenia-cpu-backend-a64)
+  list(APPEND XENIA_POGUE_LIBRARIES xenia-cpu-backend-a64)
 endif()
+target_link_libraries(xenia-pogue PRIVATE ${XENIA_POGUE_LIBRARIES})
 target_link_options(xenia-pogue PRIVATE -static-libstdc++ -Wl,--gc-sections)
 xe_target_defaults(xenia-pogue)
 
@@ -31,3 +32,9 @@ add_executable(xenia-pogue-network-test EXCLUDE_FROM_ALL ${CMAKE_CURRENT_LIST_DI
 target_include_directories(xenia-pogue-network-test PRIVATE ${CMAKE_CURRENT_LIST_DIR})
 target_link_libraries(xenia-pogue-network-test PRIVATE xenia-net xenia-base asio fmt mbedtls)
 xe_target_defaults(xenia-pogue-network-test)
+
+add_executable(xenia-pogue-players-test EXCLUDE_FROM_ALL ${CMAKE_CURRENT_LIST_DIR}/../tests/players.cc
+  ${CMAKE_CURRENT_LIST_DIR}/menu.cc ${CMAKE_CURRENT_LIST_DIR}/window.cc)
+target_link_libraries(xenia-pogue-players-test PRIVATE ${XENIA_POGUE_LIBRARIES})
+target_link_options(xenia-pogue-players-test PRIVATE -static-libstdc++ -Wl,--gc-sections)
+xe_target_defaults(xenia-pogue-players-test)

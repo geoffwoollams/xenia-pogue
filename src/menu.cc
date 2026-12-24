@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 
+#include "window.h"
 #include "xenia/base/logging.h"
 
 namespace pogue {
@@ -34,6 +35,9 @@ Menu::Menu(const std::string& title) {
   }
   titled_ = settings.title && *settings.title;
   has_icon_ = settings.icon && *settings.icon;
+  if (InAnotherWindow()) {
+    settings.bar = false;
+  }
   settings.log = [](void*, const char* line) { XELOGW("Menu: {}", line); };
   overlay_ = pogue_overlay_new(&settings);
   pogue_overlay_set_screenshot(overlay_, true);

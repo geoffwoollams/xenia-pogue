@@ -21,11 +21,13 @@ There is one for x86_64 and one for ARM64. The ARM64 one has only been tried und
 xenia-pogue info PATH [--icons FOLDER]   # the games at PATH: names, ids, discs, icons (JSON), without starting them
 xenia-pogue patches TITLE_ID HASH        # the patches for that build of a game (JSON)
 xenia-pogue controllers                  # the controllers plugged in (JSON)
+xenia-pogue settings                     # what --set takes besides xenia's own settings (JSON)
 xenia-pogue launch PATH                  # shows the game, returns when it ends
     --title NAME         the window's title
     --disc PATH          a disc of the game's set, in order; once for each
     --patch NAME         turns a patch on; once for each
     --player DEVICE=N    gives a controller's id, or keyboard, to player N; the rest are player 1's
+    --only-players       leaves every device that no --player names alone, for several copies with a player each
     --windowed           starts in a window rather than full screen
     --set NAME=VALUE     system_link=off, lan_peers=ADDRESS,ADDRESS or one of xenia's own settings
 ```

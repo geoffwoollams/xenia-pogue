@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tests that need no game, display or graphics card, of what scripts/build.sh --fast x86_64 made. A few seconds.
+# Tests that need no game, display or graphics card, of what scripts/build.sh --fast x86_64 made. Under a minute.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 bin=build/fast/bin/Linux failed=0
@@ -44,5 +44,17 @@ for value in on off; do
     XENIA_POGUE_DATA=$work "$bin/xenia-pogue" launch /nonexistent --set system_link=$value > /dev/null 2>&1
     [ $? = 1 ] || bad "system_link=$value"
 done
+for value in on off; do
+    XENIA_POGUE_DATA=$work "$bin/xenia-pogue" launch /nonexistent --only-players --set only_players=$value > /dev/null 2>&1
+    [ $? = 1 ] || bad "only_players=$value"
+done
+"$bin/xenia-pogue" settings | python3 -c 'import json, sys
+assert {s["name"] for s in json.load(sys.stdin)} == {"system_link", "lan_peers", "only_players"}' || bad "the settings"
+tests/players.py "$bin"; status=$?
+if [ $status = 77 ]; then echo "(not tried: a player each, which needs a C compiler and user namespaces)"
+elif [ $status != 0 ]; then bad "a player each"; fi
+tests/part.py "$bin"; status=$?
+if [ $status = 77 ]; then echo "(not tried: a part of the screen, which needs Xvfb)"
+elif [ $status != 0 ]; then bad "a part of the screen"; fi
 [ $failed = 0 ] && echo "all passed"
 exit $failed

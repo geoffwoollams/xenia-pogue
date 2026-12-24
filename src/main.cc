@@ -50,6 +50,8 @@
 #include "xenia/ui/immediate_drawer.h"
 #include "xenia/ui/presenter.h"
 
+DECLARE_int32(draw_resolution_scale_x);
+
 namespace fs = std::filesystem;
 
 namespace pogue {
@@ -70,8 +72,11 @@ constexpr char kUsage[] =
     "      --disc PATH          a disc of the game's set, in order; once for each\n"
     "      --patch NAME         turns a patch on\n"
     "      --player DEVICE=N    gives a controller's id, or keyboard, to player N; the rest are player 1's\n"
+    "      --only-players       leaves every device that no --player names alone, and hears the others with another\n"
+    "                           window in front\n"
     "      --windowed           starts in a window rather than fullscreen\n"
     "      --set NAME=VALUE     system_link=off, lan_peers=ADDRESS,ADDRESS or one of xenia's own settings\n"
+    "  xenia-pogue settings                     what --set takes besides xenia's own settings, as JSON\n"
     "  xenia-pogue version\n";
 
 struct Launch {
@@ -83,6 +88,7 @@ struct Launch {
   std::string lan_peers;
   std::vector<std::string> settings;
   bool windowed = false;
+  bool only_players = false;
 };
 
 // xenia's settings start from the values Pogue wants, with no settings file; later ones win
@@ -159,7 +165,8 @@ class Game {
     }
     menu_->on_action = [this](const PogueOverlayAction& action) { DoAction(action); };
     menu_->on_update = [this] { Pause(); };
-    GameWindow::SetApp(name.c_str(), "pogue", launch_.windowed, menu_.get());
+    const bool keyboard = xe::hid::DeviceWanted("keyboard");
+    GameWindow::SetApp(name.c_str(), "pogue", launch_.windowed, menu_.get(), launch_.only_players, keyboard);
     if (!SDL_Init(SDL_INIT_VIDEO)) {
       PrintError(fmt::format("no window could be opened: {}", SDL_GetError()));
       return 1;
@@ -177,6 +184,11 @@ class Game {
     if (!window_->Open()) {
       PrintError(fmt::format("no window could be opened: {}", SDL_GetError()));
       return 1;
+    }
+    // The graphics card alone doesn't say it: in a part of the screen the console's own resolution has as many pixels as are seen
+    if (cvars::draw_resolution_scale_x == 0 && InAnotherWindow() &&
+        std::min(window_->GetActualPhysicalWidth() * 9, window_->GetActualPhysicalHeight() * 16) <= 1280 * 9) {
+      cvars::draw_resolution_scale_x = 1;
     }
     std::thread(&Game::Emulate, this).detach();
     context_->Run();
@@ -376,6 +388,9 @@ class Game {
   static std::vector<std::unique_ptr<xe::hid::InputDriver>> CreateInput(xe::ui::Window* window) {
     std::vector<std::unique_ptr<xe::hid::InputDriver>> drivers;
     for (auto create : {xe::hid::sdl::Create, xe::hid::keyboard::Create}) {
+      if (create == xe::hid::keyboard::Create && !xe::hid::DeviceWanted("keyboard")) {
+        continue;
+      }
       auto driver = create(window, 0);
       if (driver && XSUCCEEDED(driver->Setup())) {
         drivers.push_back(std::move(driver));
@@ -467,16 +482,10 @@ int PrintControllers() {
   rapidjson::StringBuffer out;
   rapidjson::PrettyWriter<rapidjson::StringBuffer> json(out);
   json.StartArray();
-  std::map<std::string, int> alike;
   for (const auto& device : driver->EnumerateDevices()) {
-    std::string id = device.stable_id;
-    // As patches/02-input.patch counts them
-    if (const int count = ++alike[device.stable_id]; count > 1) {
-      id += "#" + std::to_string(count);
-    }
     json.StartObject();
     json.Key("id");
-    json.String(id.c_str());
+    json.String(device.stable_id.c_str());
     json.Key("name");
     json.String(utf8::replace_invalid(device.display_name).c_str());
     json.EndObject();
@@ -484,6 +493,50 @@ int PrintControllers() {
   json.EndArray();
   std::cout << out.GetString() << std::endl;
   std::quick_exit(0);
+}
+
+int PrintSettings() {
+  struct Setting {
+    const char* name;
+    const char* standard;
+    const char* list;  // what it takes, unless it is on or off
+    const char* about;
+  };
+  constexpr Setting kSettings[] = {
+      {"system_link", "on", nullptr,
+       "Games with System Link find others on the networks this computer is on, VPNs too"},
+      {"lan_peers", "", "HOST[:PORT],...",
+       "Where else to look for them: addresses or names, separated by commas, each with :PORT if it isn't 36020"},
+      {"only_players", "off", nullptr,
+       "As --only-players: devices that no --player names are left alone, and the others are heard with another window in front"},
+  };
+  rapidjson::StringBuffer out;
+  rapidjson::PrettyWriter<rapidjson::StringBuffer> json(out);
+  json.SetIndent(' ', 2);
+  json.StartArray();
+  for (const Setting& setting : kSettings) {
+    json.StartObject();
+    json.Key("name");
+    json.String(setting.name);
+    json.Key("default");
+    json.String(setting.standard);
+    if (setting.list) {
+      json.Key("list");
+      json.String(setting.list);
+    } else {
+      json.Key("values");
+      json.StartArray();
+      json.String("on");
+      json.String("off");
+      json.EndArray();
+    }
+    json.Key("about");
+    json.String(setting.about);
+    json.EndObject();
+  }
+  json.EndArray();
+  std::puts(out.GetString());
+  return 0;
 }
 
 int Main(std::vector<std::string> args) {
@@ -499,6 +552,9 @@ int Main(std::vector<std::string> args) {
     std::puts(XENIA_POGUE_VERSION);
     return 0;
   }
+  if (command == "settings" && args.size() == 1) {
+    return PrintSettings();
+  }
   Launch launch;
   fs::path icons;
   std::vector<std::string> rest;
@@ -506,6 +562,10 @@ int Main(std::vector<std::string> args) {
     const std::string& arg = args[i];
     if (arg == "--windowed") {
       launch.windowed = true;
+      continue;
+    }
+    if (arg == "--only-players") {
+      launch.only_players = true;
       continue;
     }
     if (!arg.starts_with("--")) {
@@ -529,6 +589,11 @@ int Main(std::vector<std::string> args) {
         return usage();
       }
       launch.settings.push_back(value.ends_with("on") ? "network_transport=tunnel" : "network_transport=off");
+    } else if (arg == "--set" && value.starts_with("only_players=")) {
+      if (value != "only_players=on" && value != "only_players=off") {
+        return usage();
+      }
+      launch.only_players = value.ends_with("on");
     } else if (arg == "--set" && value.starts_with("lan_peers=")) {
       launch.lan_peers = value.substr(value.find('=') + 1);
     } else if (arg == "--set") {
@@ -541,6 +606,9 @@ int Main(std::vector<std::string> args) {
   }
   if (!launch.players.empty()) {
     launch.settings.push_back("device_players=" + launch.players);
+  }
+  if (launch.only_players) {
+    launch.settings.push_back("only_players=true");
   }
   if (!launch.patches.empty()) {
     launch.settings.push_back("enabled_patches=" + launch.patches);

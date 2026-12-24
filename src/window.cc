@@ -28,8 +28,36 @@ constexpr uint64_t kMouseIdleMs = 3000;
 
 const char* app_id = "pogue";
 bool start_windowed = false;
+bool only_players = false;
+bool has_keyboard = true;
 Menu* menu = nullptr;
 GameWindow* game_window = nullptr;
+
+// Our window in another program's, once it is there
+::Window inside_as = 0;
+std::atomic<bool> window_gone{false};
+std::atomic<bool> x11_failed{false};
+
+const char* Parent() {
+  const char* parent = std::getenv("POGUE_WINDOW_PARENT");
+  return parent && *parent ? parent : nullptr;
+}
+
+// By itself Xlib ends the program at the first error, such as when the other program has gone and taken our window with it
+int WindowFailed(Display*, XErrorEvent* error) {
+  x11_failed = true;
+  if (inside_as && error->resourceid == inside_as && (error->error_code == BadWindow || error->error_code == BadDrawable)) {
+    window_gone = true;
+  }
+  return 0;
+}
+
+bool SDLCALL SeeX11Event(void*, XEvent* event) {
+  if (event->type == DestroyNotify && inside_as && event->xdestroywindow.window == inside_as) {
+    window_gone = true;
+  }
+  return true;
+}
 
 void Wake() {
   SDL_Event event = {};
@@ -107,7 +135,15 @@ MouseEvent::Button ButtonFor(uint8_t button) {
   }
 }
 
+bool IsKeyboardOrPointer(uint32_t type) {
+  return (type >= SDL_EVENT_KEY_DOWN && type < SDL_EVENT_JOYSTICK_AXIS_MOTION) ||
+         (type >= SDL_EVENT_FINGER_DOWN && type <= SDL_EVENT_FINGER_CANCELED) ||
+         (type >= SDL_EVENT_PEN_PROXIMITY_IN && type <= SDL_EVENT_PEN_AXIS);
+}
+
 }  // namespace
+
+bool InAnotherWindow() { return Parent(); }
 
 void AppContext::NotifyUILoopOfPendingFunctions() { Wake(); }
 
@@ -122,16 +158,24 @@ void AppContext::Run() {
       any = SDL_PollEvent(&event);
     }
     ExecutePendingFunctionsFromUIThread();
+    if (window_gone.exchange(false) && game_window && !HasQuitFromUIThread()) {
+      game_window->RequestClose();
+    }
     if (game_window && !HasQuitFromUIThread()) {
       game_window->Update();
     }
   }
 }
 
-void GameWindow::SetApp(const char* name, const char* id, bool windowed, Menu* over) {
+void GameWindow::SetApp(const char* name, const char* id, bool windowed, Menu* over, bool only, bool keyboard) {
   menu = over;
   app_id = id;
   start_windowed = windowed;
+  only_players = only;
+  has_keyboard = keyboard;
+  if (only) {
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1", SDL_HINT_OVERRIDE);
+  }
   SDL_SetAppMetadata(name, nullptr, id);
 }
 
@@ -145,16 +189,45 @@ GameWindow::~GameWindow() {
   }
 }
 
+// Before the window is ever seen
+bool GameWindow::EnterParent() {
+  char* end = nullptr;
+  const ::Window parent = std::strtoul(Parent(), &end, 10);
+  if (!parent || *end) {
+    return SDL_SetError("POGUE_WINDOW_PARENT isn't a window's number: %s", Parent());
+  }
+  const SDL_PropertiesID props = SDL_GetWindowProperties(window_);
+  auto* display = static_cast<Display*>(SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr));
+  const auto window = ::Window(SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
+  if (!display || !window) {
+    return SDL_SetError("POGUE_WINDOW_PARENT is for X11 only");
+  }
+  XSync(display, False);
+  XSetErrorHandler(WindowFailed);
+  x11_failed = false;
+  XReparentWindow(display, window, parent, 0, 0);
+  XSync(display, False);
+  if (x11_failed) {
+    return SDL_SetError("there is no window %lu to be in", parent);
+  }
+  inside_as = window;
+  SDL_SetX11EventHook(SeeX11Event, nullptr);
+  return true;
+}
+
 bool GameWindow::OpenImpl() {
+  const bool inside = InAnotherWindow();
+  const bool fullscreen = !start_windowed && !inside;
   const SDL_PropertiesID props = SDL_CreateProperties();
   SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, GetTitle().c_str());
   SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, GetDesiredLogicalWidth());
   SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, GetDesiredLogicalHeight());
   SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
   SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
-  SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN, !start_windowed);
+  SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN, fullscreen);
   SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_BORDERLESS_BOOLEAN,
-                         menu->window_flags() & SDL_WINDOW_BORDERLESS);
+                         inside || menu->window_flags() & SDL_WINDOW_BORDERLESS);
+  SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, inside);
   // xenia makes the Vulkan surface itself
   SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_EXTERNAL_GRAPHICS_CONTEXT_BOOLEAN, true);
   window_ = SDL_CreateWindowWithProperties(props);
@@ -163,12 +236,24 @@ bool GameWindow::OpenImpl() {
     XELOGE("SDL_CreateWindow: {}", SDL_GetError());
     return false;
   }
+  if (inside && !EnterParent()) {
+    SDL_DestroyWindow(window_);
+    window_ = nullptr;
+    return false;
+  }
   menu->Attach(window_);
+  if (inside) {
+    // It has its size from then on
+    SDL_ShowWindow(window_);
+  }
   SDL_SyncWindow(window_);
   game_window = this;
-  OnDesiredFullscreenUpdate(!start_windowed);
+  OnDesiredFullscreenUpdate(fullscreen);
   UpdateSize();
   UpdateFocus();
+  if (inside) {
+    XELOGI("Window: in {}, {}x{}", Parent(), GetActualPhysicalWidth(), GetActualPhysicalHeight());
+  }
   return true;
 }
 
@@ -185,7 +270,11 @@ uint32_t GameWindow::GetLatestDpiImpl() const {
   return scale > 0 ? uint32_t(96 * scale) : 96;
 }
 
-void GameWindow::ApplyNewFullscreen() { SDL_SetWindowFullscreen(window_, IsFullscreen()); }
+void GameWindow::ApplyNewFullscreen() {
+  if (!InAnotherWindow()) {
+    SDL_SetWindowFullscreen(window_, IsFullscreen());
+  }
+}
 
 void GameWindow::ApplyNewTitle() { SDL_SetWindowTitle(window_, GetTitle().c_str()); }
 
@@ -247,6 +336,17 @@ int GameWindow::NextUpdate() const {
 }
 
 void GameWindow::Update() {
+  // Nobody but xenia's input opens them, and only those that are a player's
+  std::erase_if(new_pads_, [](SDL_JoystickID id) {
+    if (!SDL_GetGamepadFromID(id)) {
+      return !SDL_IsGamepad(id);
+    }
+    SDL_Event added = {};
+    added.type = SDL_EVENT_GAMEPAD_ADDED;
+    added.gdevice.which = id;
+    menu->HandleEvent(added);
+    return true;
+  });
   menu->Update();
   UpdateFocus();
   const uint64_t now = SDL_GetTicks();
@@ -296,7 +396,7 @@ void GameWindow::HandleKey(const SDL_Event& event) {
   const SDL_KeyboardEvent& key = event.key;
   const bool alt = key.mod & SDL_KMOD_ALT;
   if (key.scancode == SDL_SCANCODE_F11 || (alt && key.scancode == SDL_SCANCODE_RETURN)) {
-    if (key.down && !key.repeat) {
+    if (key.down && !key.repeat && !InAnotherWindow()) {
       SetFullscreen(!IsFullscreen());
     }
     return;
@@ -333,6 +433,13 @@ void GameWindow::HandleEvent(const SDL_Event& event) {
       mouse_hidden_ = false;
       SDL_ShowCursor();
     }
+  }
+  if (!has_keyboard && IsKeyboardOrPointer(event.type)) {
+    return;
+  }
+  if (only_players && event.type == SDL_EVENT_GAMEPAD_ADDED) {
+    new_pads_.push_back(event.gdevice.which);
+    return;
   }
   if (menu->HandleEvent(event)) {
     return;
