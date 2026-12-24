@@ -145,5 +145,8 @@ elif [ $status != 0 ]; then bad "a player each"; fi
 tests/part.py "$bin"; status=$?
 if [ $status = 77 ]; then echo "(not tried: a part of the screen, which needs Xvfb)"
 elif [ $status != 0 ]; then bad "a part of the screen"; fi
+tests/late.sh "$bin"; status=$?
+if [ $status = 77 ]; then echo "(not tried: a window whose first event is late, which needs a C compiler, libdecor, user namespaces and gamescope with a graphics card)"
+elif [ $status != 0 ]; then bad "a window whose first event is late"; fi
 [ $failed = 0 ] && echo "all passed"
 exit $failed

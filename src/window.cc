@@ -15,6 +15,9 @@
 #include "xenia/ui/surface_gnulinux.h"
 #include "xenia/ui/virtual_key.h"
 
+// SDL's own pointer to the function in libdecor, which draws the window's frame where the desktop doesn't. Null without libdecor
+extern "C" int (*WAYLAND_libdecor_dispatch)(struct libdecor*, int timeout);
+
 namespace pogue {
 
 using xe::ui::KeyEvent;
@@ -57,6 +60,19 @@ bool SDLCALL SeeX11Event(void*, XEvent* event) {
     window_gone = true;
   }
   return true;
+}
+
+int (*libdecor_dispatch)(struct libdecor*, int) = nullptr;
+
+// SDL waits here for a new window's first event, without a time limit. If its thread for the pointer has read that event already,
+// libdecor handles it and then waits for another, which doesn't come. SDL looks again each time this returns
+int DispatchLibdecor(struct libdecor* context, int timeout) { return libdecor_dispatch(context, timeout < 0 ? 50 : timeout); }
+
+void LimitLibdecor() {
+  if (WAYLAND_libdecor_dispatch && WAYLAND_libdecor_dispatch != DispatchLibdecor) {
+    libdecor_dispatch = WAYLAND_libdecor_dispatch;
+    WAYLAND_libdecor_dispatch = DispatchLibdecor;
+  }
 }
 
 void Wake() {
@@ -230,6 +246,7 @@ bool GameWindow::OpenImpl() {
   SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, inside);
   // xenia makes the Vulkan surface itself
   SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_EXTERNAL_GRAPHICS_CONTEXT_BOOLEAN, true);
+  LimitLibdecor();
   window_ = SDL_CreateWindowWithProperties(props);
   SDL_DestroyProperties(props);
   if (!window_) {
