@@ -1,0 +1,13 @@
+diff --git a/src/xenia/gpu/vulkan/vulkan_primitive_processor.cc b/src/xenia/gpu/vulkan/vulkan_primitive_processor.cc
+index bf25330691..f243b82c99 100644
+--- a/src/xenia/gpu/vulkan/vulkan_primitive_processor.cc
++++ b/src/xenia/gpu/vulkan/vulkan_primitive_processor.cc
+@@ -191,7 +191,7 @@ bool VulkanPrimitiveProcessor::InitializeBuiltinIndexBuffer(
+   }
+   fill_callback(mapping);
+   ui::vulkan::util::FlushMappedMemoryRange(
+-      vulkan_device, builtin_index_buffer_memory_, upload_memory_type);
++      vulkan_device, builtin_index_buffer_upload_memory_, upload_memory_type);
+   dfn.vkUnmapMemory(device, builtin_index_buffer_upload_memory_);
+ 
+   // Schedule uploading in the first submission.
