@@ -387,7 +387,23 @@ void Achievements() {
   Check("achievements that end before their entries", [&] { return keeps(Kept(5000, 1, 1, 0, 0xFFFFFFFF)); });
   Check("achievements that end nowhere", [&] { return keeps(Kept(5000, 1, 0, 0, 0)); });
   Check("achievements that end far away", [&] { return Modest([&] { return keeps(Kept(5000, 1, 1, 0xF0000000, 5)); }); });
-  Check("achievements without room for an end", [] { return !GpdInfo(1, Kept(5000, 0, 1, 0, 0)).IsValid(); });
+  Check("a free place where an entry is", [] {
+    // (two free places, the first where the entry is)
+    Bytes data = Kept(5000, 2, 2, 0, 3000);
+    data.insert(data.begin() + 50, 8, 0);
+    Put<uint32_t>(data, 50, 5000);
+    Put<uint32_t>(data, 54, 0xFFFFFFFF - 5000);
+    GpdInfo info(1, data);
+    const Bytes more(3000, 9);
+    info.AddImage(6, more);
+    const GpdInfo again(1, info.Serialize());
+    return std::ranges::count(again.GetImage(5), 7) == 5000 && std::ranges::equal(again.GetImage(6), more);
+  });
+  Check("achievements without free places", [&] {
+    Bytes data = Kept(5000, 0, 0, 0, 0);
+    data.erase(data.begin() + 42, data.begin() + 50);
+    return keeps(data);
+  });
   Check("achievements with more places than the file", [] { return !GpdInfo(1, Kept(5000, 0x10000000, 1, 0, 0)).IsValid(); });
 }
 
@@ -421,6 +437,38 @@ void Tables() {
     info.Load();
     const auto got = info.GetPresenceMode(0);
     return got && got->properties.contains(88) && !info.GetPresenceMode(1);
+  });
+  Check("statistics", [&] {
+    // A shared view of a column and a row, then a view that has it. (Both counts are of two bytes, and move the rest.)
+    Bytes data = section(xe::kernel::xam::kXdbfIdXvc2, {0x58564332, 1, 0});
+    Put<uint16_t>(data, data.size(), 1);
+    for (const uint32_t value : {0x00010001u, 0u, 0u, 4u, 11u, 0u, 0u, 0u, 0u, 0u, 0u, 4u, 22u, 0u, 0u, 0u, 0u, 0u, 0u, kBag, 1u, 24u, 1u, 1u, 77u, 88u}) {
+      Put<uint32_t>(data, data.size(), value);
+    }
+    Put<uint16_t>(data, data.size(), 1);
+    for (const uint32_t value : {33u, 0u, 0u, 0u}) {
+      Put<uint32_t>(data, data.size(), value);
+    }
+    Put<uint32_t>(data, 38, uint32_t(data.size() - 50));
+    SpaInfo info{std::span<uint8_t>(data)};
+    info.Load();
+    const auto got = info.GetStatsView(33);
+    return got && got->shared_view.column_entries.size() == 1 && got->shared_view.column_entries[0].property_id == 11 &&
+           got->shared_view.row_entries.size() == 1 && got->shared_view.row_entries[0].property_id == 22 &&
+           got->shared_view.property_bag.contexts.contains(77) && got->shared_view.property_bag.properties.contains(88);
+  });
+  Check("what players are matched by", [&] {
+    Bytes data = section(xe::kernel::xam::kXdbfIdXmat, {0x584D4154, 1, 0, kBag, 1, 24, 1, 1, 77, 88});
+    SpaInfo info{std::span<uint8_t>(data)};
+    info.Load();
+    return info.GetMatchCollection()->contexts.contains(77) && info.GetMatchCollection()->properties.contains(88);
+  });
+  Check("a description", [&] {
+    Bytes data = section(xe::kernel::xam::kXdbfIdXsrc, {0x58535243, 1, 0, 4, 0x61626364, 100, 8, 0x01020304, 5});
+    SpaInfo info{std::span<uint8_t>(data)};
+    uint32_t compressed = 0, decompressed = 0;
+    const uint8_t* got = info.ReadXLast(compressed, decompressed);
+    return got && got[0] == 1 && got[3] == 4 && compressed == 8 && decompressed == 100;
   });
   for (const uint32_t count : {1000u, 0xFFFFFFFFu}) {
     Check("more to see than there is room for", [&] {

@@ -61,7 +61,7 @@ index f774f51c3f..1ade3eb327 100644
              cur_patch->compressed_len - 4;  // -4 because of patch_data field
  
 diff --git a/src/xenia/cpu/xex_module.cc b/src/xenia/cpu/xex_module.cc
-index 9ac0b45990..fa4b250716 100644
+index 9ac0b45990..60e97aab8b 100644
 --- a/src/xenia/cpu/xex_module.cc
 +++ b/src/xenia/cpu/xex_module.cc
 @@ -53,8 +53,6 @@ DEFINE_bool(
@@ -73,7 +73,7 @@ index 9ac0b45990..fa4b250716 100644
  static constexpr uint8_t xe_xex1_retail_key[16] = {
      0xA2, 0x6C, 0x10, 0xF7, 0x1F, 0xD9, 0x35, 0xE9,
      0x8B, 0x99, 0x92, 0x2C, 0xE9, 0x32, 0x15, 0x72};
-@@ -206,7 +204,37 @@ static bool DeltaImageKeyMatches(const uint8_t* patched_session_key,
+@@ -206,7 +204,40 @@ static bool DeltaImageKeyMatches(const uint8_t* patched_session_key,
    return std::memcmp(key, original_session_key, 0x10) == 0;
  }
  
@@ -106,12 +106,27 @@ index 9ac0b45990..fa4b250716 100644
 +  }
 +}
 +
++// More than the headers of any program.
++constexpr uint32_t kMostHeaders = 16 * 1024 * 1024;
++
  int XexModule::PatchHeaders(const xex2_opt_delta_patch_descriptor& descriptor,
 +                            size_t descriptor_room,
                              uint32_t window_size,
                              std::vector<uint8_t>& headers) {
    const auto* patch_header = &descriptor;
-@@ -268,7 +296,9 @@ int XexModule::PatchHeaders(const xex2_opt_delta_patch_descriptor& descriptor,
+@@ -244,6 +275,11 @@ int XexModule::PatchHeaders(const xex2_opt_delta_patch_descriptor& descriptor,
+                          patch_header->delta_headers_source_size;
+   }
+ 
++  if (header_target_size > kMostHeaders) {
++    XELOGE("XEX header patch target is too large");
++    return 4;
++  }
++
+   // Increase xex header buffer length if needed
+   if (header_target_size > headers.size()) {
+     headers.resize(header_target_size);
+@@ -268,7 +304,9 @@ int XexModule::PatchHeaders(const xex2_opt_delta_patch_descriptor& descriptor,
    }
  
    // Apply header patch...
@@ -122,7 +137,7 @@ index 9ac0b45990..fa4b250716 100644
  
    // lzxdelta_apply_patch only reads the patch.
    int result_code = lzxdelta_apply_patch(
-@@ -391,8 +421,10 @@ bool XexModule::PatchKeyFits(std::span<const uint8_t> base_headers,
+@@ -391,8 +429,10 @@ bool XexModule::PatchKeyFits(std::span<const uint8_t> base_headers,
    }
    std::vector<uint8_t> headers(base_headers.begin(), base_headers.end());
    uint8_t patched_key[0x10];
@@ -135,7 +150,7 @@ index 9ac0b45990..fa4b250716 100644
           ReadSessionKey(headers, dev_kit, patched_key) &&
           DeltaImageKeyMatches(patched_key, descriptor->image_key_source,
                                original_key);
-@@ -418,15 +450,36 @@ int XexModule::ApplyPatch(XexModule* module) {
+@@ -418,15 +458,35 @@ int XexModule::ApplyPatch(XexModule* module) {
    const uint32_t original_base_address = module->base_address();
  
    // Patch base XEX header
@@ -158,7 +173,6 @@ index 9ac0b45990..fa4b250716 100644
    }
  
 +  // The patched header has sizes and offsets of its own.
-+  constexpr uint32_t kMostHeaders = 16 * 1024 * 1024;
 +  if (module->xex_header_mem_.size() < sizeof(xex2_header) ||
 +      module->xex_header()->header_size > kMostHeaders) {
 +    XELOGE("XEX patch leaves no valid headers");
@@ -176,7 +190,7 @@ index 9ac0b45990..fa4b250716 100644
    // Update security info context with latest security info data
    module->ReadSecurityInfo();
  
-@@ -439,6 +492,10 @@ int XexModule::ApplyPatch(XexModule* module) {
+@@ -439,6 +499,10 @@ int XexModule::ApplyPatch(XexModule* module) {
      XELOGI("Patch for module: {} changed base_address from {:08X} to {:08X}",
             module->name(), original_base_address, module->base_address_);
    }
@@ -187,7 +201,7 @@ index 9ac0b45990..fa4b250716 100644
    const uint32_t new_image_size = module->image_size();
    std::vector<uint8_t>& image = module->image_;
  
-@@ -517,7 +574,14 @@ int XexModule::ApplyPatch(XexModule* module) {
+@@ -517,7 +581,14 @@ int XexModule::ApplyPatch(XexModule* module) {
  
    uint8_t digest[0x14];
    // Now loop through each block and apply the delta patches inside
@@ -202,7 +216,7 @@ index 9ac0b45990..fa4b250716 100644
      const auto* next_block = (const xex2_compressed_block_info*)p;
  
      // Compare block hash, if no match we probably used wrong decrypt key
-@@ -609,7 +673,13 @@ bool XexModule::has_code() const {
+@@ -609,7 +680,13 @@ bool XexModule::has_code() const {
  
  int XexModule::ReadImage(const void* xex_addr, size_t xex_length,
                           const uint8_t* key) {
@@ -217,7 +231,7 @@ index 9ac0b45990..fa4b250716 100644
      return 1;
    }
  
-@@ -700,7 +770,9 @@ int XexModule::ReadImageBasicCompressed(const void* xex_addr,
+@@ -700,7 +777,9 @@ int XexModule::ReadImageBasicCompressed(const void* xex_addr,
    auto* file_info = opt_file_format_info();
    auto& comp_info = file_info->compression_info.basic;
  
@@ -228,7 +242,7 @@ index 9ac0b45990..fa4b250716 100644
  
    // Calculate the total size of the XEX image from its headers.
    uint32_t total_size = 0;
-@@ -808,7 +880,14 @@ int XexModule::ReadImageCompressed(const void* xex_addr, size_t xex_length) {
+@@ -808,7 +887,14 @@ int XexModule::ReadImageCompressed(const void* xex_addr, size_t xex_length) {
    int result_code = 0;
  
    uint8_t block_calced_digest[0x14];
@@ -243,7 +257,7 @@ index 9ac0b45990..fa4b250716 100644
      const uint8_t* pnext = p + cur_block->block_size;
      const auto* next_block = (const xex2_compressed_block_info*)p;
  
-@@ -823,17 +902,25 @@ int XexModule::ReadImageCompressed(const void* xex_addr, size_t xex_length) {
+@@ -823,17 +909,25 @@ int XexModule::ReadImageCompressed(const void* xex_addr, size_t xex_length) {
      p += 4;
      p += 20;
  
@@ -270,7 +284,7 @@ index 9ac0b45990..fa4b250716 100644
  
      p = pnext;
      cur_block = next_block;
-@@ -1004,6 +1091,10 @@ void XexModule::ReadSecurityInfo() {
+@@ -1004,6 +1098,10 @@ void XexModule::ReadSecurityInfo() {
  bool XexModule::Load(const std::string_view name, const std::string_view path,
                       const void* xex_addr, size_t xex_length) {
    auto src_header = reinterpret_cast<const xex2_header*>(xex_addr);
@@ -281,7 +295,7 @@ index 9ac0b45990..fa4b250716 100644
  
    switch (src_header->magic) {
      case kXEX0Signature:
-@@ -1034,6 +1125,11 @@ bool XexModule::Load(const std::string_view name, const std::string_view path,
+@@ -1034,6 +1132,11 @@ bool XexModule::Load(const std::string_view name, const std::string_view path,
        return false;
    }
  
@@ -293,7 +307,7 @@ index 9ac0b45990..fa4b250716 100644
    assert_false(loaded_);
    loaded_ = true;
  
-@@ -1053,6 +1149,10 @@ bool XexModule::Load(const std::string_view name, const std::string_view path,
+@@ -1053,6 +1156,10 @@ bool XexModule::Load(const std::string_view name, const std::string_view path,
    if (GetOptHeader(XEX_HEADER_IMAGE_BASE_ADDRESS, &base_addr_opt)) {
      base_address_ = *base_addr_opt;
    }
@@ -304,7 +318,7 @@ index 9ac0b45990..fa4b250716 100644
  
    // Setup debug info.
    name_ = name;
-@@ -1156,8 +1256,10 @@ bool XexModule::LoadContinue() {
+@@ -1156,8 +1263,10 @@ bool XexModule::LoadContinue() {
    xex2_opt_generic_u32* alternate_titleids;
    if (GetOptHeader(xex2_header_keys::XEX_HEADER_ALTERNATE_TITLE_IDS,
                     &alternate_titleids)) {
@@ -317,7 +331,7 @@ index 9ac0b45990..fa4b250716 100644
        opt_alternate_title_ids_.push_back(alternate_titleids->values[i]);
      }
    }
-@@ -1198,21 +1300,31 @@ bool XexModule::LoadContinue() {
+@@ -1198,21 +1307,31 @@ bool XexModule::LoadContinue() {
    xex2_opt_import_libraries* opt_import_libraries = nullptr;
    GetOptHeader(XEX_HEADER_IMPORT_LIBRARIES, &opt_import_libraries);
  
@@ -354,7 +368,7 @@ index 9ac0b45990..fa4b250716 100644
  
        // Padding
        if ((i % 4) != 0) {
-@@ -1225,17 +1337,31 @@ bool XexModule::LoadContinue() {
+@@ -1225,17 +1344,31 @@ bool XexModule::LoadContinue() {
          execution_info ? static_cast<uint32_t>(execution_info->title_id) : 0;
  
      auto library_data = reinterpret_cast<uint8_t*>(opt_import_libraries);
@@ -390,7 +404,7 @@ index 9ac0b45990..fa4b250716 100644
        auto library_name = std::string(string_table[library_name_index]);
  
        if (!kernel_state_->IsModuleLoaded(library_name)) {
-@@ -1278,9 +1404,7 @@ bool XexModule::LoadContinue() {
+@@ -1278,9 +1411,7 @@ bool XexModule::LoadContinue() {
      }
    }
  
@@ -447,10 +461,56 @@ index 3c9f928e5b..ee04360b18 100644
      if (shader_header.ucode_dword_count &&
          !fread(ucode_dwords.data(), ucode_byte_count, 1, file)) {
 diff --git a/src/xenia/kernel/user_module.cc b/src/xenia/kernel/user_module.cc
-index 65c0c63964..6c78fc4f3e 100644
+index 65c0c63964..36310a1ead 100644
 --- a/src/xenia/kernel/user_module.cc
 +++ b/src/xenia/kernel/user_module.cc
-@@ -711,9 +711,9 @@ void UserModule::Dump() {
+@@ -9,6 +9,9 @@
+ 
+ #include "xenia/kernel/user_module.h"
+ 
++#include <algorithm>
++#include <cstring>
++
+ #include "xenia/base/filesystem.h"
+ #include "xenia/base/logging.h"
+ #include "xenia/base/string.h"
+@@ -17,6 +20,7 @@
+ #include "xenia/base/xxhash.h"
+ #include "xenia/cpu/elf_module.h"
+ #include "xenia/emulator.h"
++#include "xenia/kernel/util/xex2_util.h"
+ 
+ DECLARE_bool(dump_xex);
+ 
+@@ -61,7 +65,12 @@ std::string UserModule::bounding_filename() const {
+   xex2_opt_bound_path* bounding_path = nullptr;
+   if (xex_module()->GetOptHeader(XEX_HEADER_BOUNDING_PATH, &bounding_path)) {
+     bounding_filename =
+-        utf8::find_base_name_from_guest_path(std::string(bounding_path->path));
++        utf8::find_base_name_from_guest_path(std::string(
++            bounding_path->path,
++            strnlen(bounding_path->path,
++                    GetXexOptHeaderRoom(xex_module()->xex_header(),
++                                        bounding_path) -
++                        offsetof(xex2_opt_bound_path, path))));
+   }
+ 
+   return bounding_filename;
+@@ -371,8 +380,11 @@ X_STATUS UserModule::GetSection(const std::string_view name,
+     // No resources.
+     return X_STATUS_NOT_FOUND;
+   }
+-  uint32_t count = (resource_header->size - 4) / sizeof(xex2_resource);
+-  for (uint32_t i = 0; i < count; i++) {
++  const size_t size = std::min<size_t>(
++      resource_header->size,
++      GetXexOptHeaderRoom(xex_header(), resource_header));
++  const size_t count = size < 4 ? 0 : (size - 4) / sizeof(xex2_resource);
++  for (size_t i = 0; i < count; i++) {
+     auto& res = resource_header->resources[i];
+     if (utf8::equal_z(name, std::string_view(res.name, 8))) {
+       // Found!
+@@ -711,9 +723,9 @@ void UserModule::Dump() {
  
          // Parse the string table
          for (size_t j = 0, o = 0; j < opt_import_libraries->string_table.size &&
@@ -462,7 +522,7 @@ index 65c0c63964..6c78fc4f3e 100644
            const char* str = &opt_import_libraries->string_table.data[j];
  
            string_table[o] = str;
-@@ -734,8 +734,12 @@ void UserModule::Dump() {
+@@ -734,8 +746,12 @@ void UserModule::Dump() {
            if (!library->size) {
              break;
            }
@@ -1081,19 +1141,22 @@ index b7f44a451d..3baa888a0d 100644
    // SPA is Read-Only so it's reasonable to make it readonly.
    std::vector<const AchievementTableEntry*> achievements_;
 diff --git a/src/xenia/kernel/xam/xdbf/xdbf_io.cc b/src/xenia/kernel/xam/xdbf/xdbf_io.cc
-index ff5f8c33ac..aff7e9a451 100644
+index ff5f8c33ac..b03fd24f0f 100644
 --- a/src/xenia/kernel/xam/xdbf/xdbf_io.cc
 +++ b/src/xenia/kernel/xam/xdbf/xdbf_io.cc
-@@ -9,6 +9,8 @@
+@@ -9,6 +9,11 @@
  
  #include "xenia/kernel/xam/xdbf/xdbf_io.h"
  
 +#include <algorithm>
++#include <iterator>
++#include <map>
++#include <utility>
 +
  namespace xe {
  namespace kernel {
  namespace xam {
-@@ -26,14 +28,28 @@ XdbfFile::XdbfFile(const std::span<const uint8_t> buffer) {
+@@ -26,14 +31,28 @@ XdbfFile::XdbfFile(const std::span<const uint8_t> buffer) {
  
    ptr += sizeof(XdbfHeader);
  
@@ -1124,7 +1187,7 @@ index ff5f8c33ac..aff7e9a451 100644
  }
  
  bool XdbfFile::LoadHeader(const XdbfHeader* header) {
-@@ -52,21 +68,52 @@ uint32_t XdbfFile::CalculateEntriesSize() const {
+@@ -52,21 +71,85 @@ uint32_t XdbfFile::CalculateEntriesSize() const {
  }
  
  void XdbfFile::LoadEntries(const XdbfEntry* table_of_content,
@@ -1148,8 +1211,10 @@ index ff5f8c33ac..aff7e9a451 100644
 -void XdbfFile::LoadFreeEntries(const XdbfFileLoc* free_entries) {
 +void XdbfFile::LoadFreeEntries(const XdbfFileLoc* free_entries,
 +                               size_t data_size) {
++  // Only the counts in memory say how long the table is from here on.
 +  if (!header_.free_count) {
-+    return;
++    header_.free_count = 1;
++    header_.free_used = 0;
 +  }
    for (uint32_t i = 0; i < header_.free_used; i++) {
      free_entries_.push_back(*free_entries);
@@ -1172,8 +1237,39 @@ index ff5f8c33ac..aff7e9a451 100644
 +  XdbfFileLoc last = free_entries_.back();
 +  last.size = 0xFFFFFFFF - last.offset;
 +  free_entries_.pop_back();
-+  std::erase_if(free_entries_, [&last](const XdbfFileLoc& entry) {
-+    return uint64_t(entry.offset) + entry.size > last.offset;
++  // Nor may a free place be where an entry or another free place is, as what is
++  // put there would be written over it.
++  std::vector<std::pair<uint64_t, uint64_t>> used;
++  for (const Entry& entry : entries_) {
++    if (entry.info.size) {
++      used.emplace_back(entry.info.offset,
++                        uint64_t(entry.info.offset) + entry.info.size);
++    }
++  }
++  std::ranges::sort(used);
++  std::map<uint64_t, uint64_t> taken;
++  for (const auto& [start, stop] : used) {
++    if (!taken.empty() && start < taken.rbegin()->second) {
++      taken.rbegin()->second = std::max(taken.rbegin()->second, stop);
++    } else {
++      taken.emplace(start, stop);
++    }
++  }
++  std::erase_if(free_entries_, [&](const XdbfFileLoc& entry) {
++    const uint64_t start = entry.offset;
++    const uint64_t stop = start + entry.size;
++    if (stop > last.offset) {
++      return true;
++    }
++    if (start == stop) {
++      return false;
++    }
++    const auto next = taken.lower_bound(stop);
++    if (next != taken.begin() && std::prev(next)->second > start) {
++      return true;
++    }
++    taken.emplace(start, stop);
++    return false;
 +  });
 +  free_entries_.push_back(last);
 +  header_.free_used = uint32_t(free_entries_.size());
