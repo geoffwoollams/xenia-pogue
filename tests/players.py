@@ -154,17 +154,20 @@ check('nobody is in front', all('ready, not in front' in lines for lines in said
 
 
 def woken(copy, seconds=2):
-    """How often each of its threads woke up in that time."""
+    """How often each of its threads woke up in that time, and for how many hundredths of a second it ran."""
     def count():
         threads = {}
         for path in glob.glob(f'/proc/{copy.program.pid}/task/*/status'):
             with open(path) as file:
                 lines = dict(line.rstrip('\n').split(':\t', 1) for line in file if ':\t' in line)
-            threads[lines['Name']] = threads.get(lines['Name'], 0) + int(lines['voluntary_ctxt_switches'])
+            with open(path.removesuffix('us')) as file:
+                times = file.read().rsplit(')', 1)[1].split()[11:13]
+            woken, ran = threads.get(lines['Name'], [0, 0])
+            threads[lines['Name']] = [woken + int(lines['voluntary_ctxt_switches']), ran + sum(map(int, times))]
         return threads
     before = count()
     time.sleep(seconds)
-    return {name: times - before.get(name, 0) for name, times in count().items()}
+    return {name: [now - then for now, then in zip(times, before.get(name, [0, 0]))] for name, times in count().items()}
 
 
 with open(log) as file:
@@ -172,7 +175,7 @@ with open(log) as file:
 check('every line is in the log', all([line[1:] for line in said if line[0] == str(thread)] ==
                                       [[str(i)] + ['x' * (i % 700)] * (i % 700 > 0) for i in range(5000)] for thread in range(4)), len(said))
 times = woken(one)
-check('what waits for something sleeps', all(times.get(name, 99) <= 4 for name in ('Logging Writer', 'SDL Input')), times)
+check('what waits for something sleeps', all(max(times.get(name, [99])) <= 4 for name in ('Logging Writer', 'SDL Input')), times)
 
 
 def answers(what, expected):

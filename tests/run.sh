@@ -25,10 +25,12 @@ unshare --map-current-user --keep-caps -n bash -c '
     ip addr add 10.7.0.1/32 dev wire; ip link set wire mtu 1280 up; ip link set lo up; ip route add 10.7.0.2 dev wire src 10.7.0.1
     away ip addr add 10.7.0.2/32 dev wire; away ip link set wire mtu 1280 up; away ip link set lo up
     away ip route add 10.7.0.1 dev wire src 10.7.0.2
+    ip route add 10.7.0.3 dev wire src 10.7.0.1; away ip addr add 10.7.0.3/32 dev wire
     away "$1" once 4 & once=$!
     sleep 1; "$1" once 5 10.7.0.2
     wait $once; once=$?
-    away "$1" ask 10.7.0.1 & ask=$!
+    away "$1" ask 10.7.0.1 10.7.0.2 10.7.0.3 & ask=$!
+    sleep 0.3
     away "$1" meet 2 2 & other=$!
     away "$1" meet 3 2 & third=$!
     "$1" meet 1 2 10.7.0.2; one=$?
