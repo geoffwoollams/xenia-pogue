@@ -14,10 +14,70 @@ index 9b09448ad0..9f88193bd7 100644
      std::cout << text << std::endl;
      xe::EndConsoleOutput();
 diff --git a/src/xenia/base/logging.cc b/src/xenia/base/logging.cc
-index 604d41c973..a048cf3248 100644
+index 604d41c973..a1b920cd05 100644
 --- a/src/xenia/base/logging.cc
 +++ b/src/xenia/base/logging.cc
-@@ -571,6 +571,9 @@ void InitializeLogging(const std::string_view app_name) {
+@@ -340,6 +340,8 @@ class Logger {
+   dp::spin_wait_strategy wait_strategy_;
+   dp::multi_threaded_claim_strategy<dp::spin_wait_strategy> claim_strategy_;
+   dp::sequence_barrier<dp::spin_wait_strategy> consumed_;
++  // How many lines were published, for the writer to wait on.
++  std::atomic<uint32_t> published_{0};
+ 
+   std::vector<std::unique_ptr<LogSink>> sinks_;
+ 
+@@ -357,8 +359,6 @@ class Logger {
+                            std::memory_order_relaxed);
+     RingBuffer rb(buffer_, kBufferSize);
+ 
+-    size_t idle_loops = 0;
+-
+     dp::sequence_t next_sequence = 0;
+     dp::sequence_t last_sequence = -1;
+ 
+@@ -368,7 +368,15 @@ class Logger {
+       // many blocks needed for at least one log line.
+       auto next_range = dp::sequence_range(next_sequence, desired_count);
+ 
+-      claim_strategy_.wait_until_published(next_range.last(), last_sequence);
++      // Sleeps until there is something to write, without looking now and then.
++      uint32_t published = published_.load(std::memory_order_acquire);
++      if (dp::difference(claim_strategy_.last_published_after(last_sequence),
++                         next_range.last()) < 0) {
++        published_.wait(published, std::memory_order_acquire);
++        // Lines often come together, and are flushed together then.
++        xe::threading::Sleep(std::chrono::milliseconds(1));
++        continue;
++      }
+ 
+       size_t read_count = 0;
+       auto available_range = next_range;
+@@ -453,15 +461,6 @@ class Logger {
+         if (cvars::flush_log) {
+           FlushAllSinks();
+         }
+-
+-        idle_loops = 0;
+-      } else {
+-        if (idle_loops >= 1000) {
+-          // Introduce a waiting period.
+-          xe::threading::Sleep(std::chrono::milliseconds(50));
+-        } else {
+-          idle_loops++;
+-        }
+       }
+     }
+   }
+@@ -494,6 +493,8 @@ class Logger {
+     }
+ 
+     claim_strategy_.publish(range);
++    published_.fetch_add(1, std::memory_order_release);
++    published_.notify_one();
+   }
+ };
+ 
+@@ -571,6 +572,9 @@ void InitializeLogging(const std::string_view app_name) {
  void ShutdownLogging() {
    Logger* logger = logger_;
    logger_ = nullptr;
@@ -27,7 +87,7 @@ index 604d41c973..a048cf3248 100644
  
    logger->~Logger();
    memory::AlignedFree(logger);
-@@ -684,9 +687,7 @@ void FatalError(const std::string_view str) {
+@@ -684,9 +688,7 @@ void FatalError(const std::string_view str) {
      ExitUnattended(EXIT_FAILURE, "fatal error");
    }
  

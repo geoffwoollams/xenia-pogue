@@ -3,6 +3,7 @@
 The controllers are made up (pads.c) and nothing outside sees them: /dev/input and /sys/class/input are folders of this test's own.
 Ends with 77 where that can't be. No display: SDL's dummy one, with the windows hidden, so none is in front."""
 import atexit
+import glob
 import json
 import os
 import shutil
@@ -141,7 +142,8 @@ ids = listed()
 like = ids[0]
 check('the same controllers are numbered', ids == [like, like + '#2', like + '#3', ids[3]] and '#' not in ids[3], ids)
 
-one = Copy('--only-players', '--player', f'{like}=1')
+log = f'{work}/log'
+one = Copy('--only-players', '--player', f'{like}=1', '--log', log)
 two = Copy('--only-players', '--player', f'{like}#2=1')
 keys = Copy('--only-players', '--player', 'keyboard=1')
 none = Copy('--only-players')
@@ -149,6 +151,28 @@ free = Copy()
 everyone = [one, two, keys, none, free]
 said = [copy.heard() for copy in everyone]
 check('nobody is in front', all('ready, not in front' in lines for lines in said), said)
+
+
+def woken(copy, seconds=2):
+    """How often each of its threads woke up in that time."""
+    def count():
+        threads = {}
+        for path in glob.glob(f'/proc/{copy.program.pid}/task/*/status'):
+            with open(path) as file:
+                lines = dict(line.rstrip('\n').split(':\t', 1) for line in file if ':\t' in line)
+            threads[lines['Name']] = threads.get(lines['Name'], 0) + int(lines['voluntary_ctxt_switches'])
+        return threads
+    before = count()
+    time.sleep(seconds)
+    return {name: times - before.get(name, 0) for name, times in count().items()}
+
+
+with open(log) as file:
+    said = [line.split('said ')[1].split() for line in file if 'said ' in line]
+check('every line is in the log', all([line[1:] for line in said if line[0] == str(thread)] ==
+                                      [[str(i)] + ['x' * (i % 700)] * (i % 700 > 0) for i in range(5000)] for thread in range(4)), len(said))
+times = woken(one)
+check('what waits for something sleeps', all(times.get(name, 99) <= 4 for name in ('Logging Writer', 'SDL Input')), times)
 
 
 def answers(what, expected):

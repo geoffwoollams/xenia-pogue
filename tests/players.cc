@@ -1,5 +1,5 @@
 // A copy of the program with a window, the menu and the controllers but no game, for tests/players.py and tests/part.py: says what it hears.
-// usage: xenia-pogue-players-test [--only-players] [--player DEVICE=N]...    SDL_VIDEO_DRIVER=dummy needs no display
+// usage: xenia-pogue-players-test [--only-players] [--player DEVICE=N]... [--log FILE]    SDL_VIDEO_DRIVER=dummy needs no display
 #include <signal.h>
 #include <sys/prctl.h>
 
@@ -7,11 +7,13 @@
 
 #include <cstdio>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../src/menu.h"
 #include "../src/window.h"
 #include "xenia/base/cvar.h"
+#include "xenia/base/logging.h"
 #include "xenia/hid/input_system.h"
 #include "xenia/hid/keyboard/keyboard_hid.h"
 #include "xenia/hid/sdl/sdl_hid.h"
@@ -44,17 +46,19 @@ int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
   signal(SIGUSR1, [](int) { type_keys = 1; });
   signal(SIGUSR2, [](int) { type_window_keys = 1; });
-  std::string players;
+  std::string players, log;
   bool only = false;
   for (int i = 1; i < argc; ++i) {
     if (std::string(argv[i]) == "--only-players") {
       only = true;
     } else if (std::string(argv[i]) == "--player" && i + 1 < argc) {
       players += std::string(argv[++i]) + ";";
+    } else if (std::string(argv[i]) == "--log" && i + 1 < argc) {
+      log = argv[++i];
     }
   }
   std::string settings[] = {"test", "--device_players=" + players, only ? "--only_players=true" : "--only_players=false",
-                            "--keybind_a=0x20"};
+                            "--keybind_a=0x20", "--log_file=" + log};
   std::vector<char*> args;
   for (std::string& setting : settings) {
     args.push_back(setting.data());
@@ -63,6 +67,22 @@ int main(int argc, char** argv) {
   int count = int(std::size(settings));
   char** values = args.data();
   cvar::ParseLaunchArguments(count, values, "", {});
+  if (!log.empty()) {
+    // Several threads at once, with lines short and long
+    xe::InitializeLogging("test");
+    std::vector<std::thread> threads;
+    for (int thread = 0; thread < 4; ++thread) {
+      threads.emplace_back([thread] {
+        for (int line = 0; line < 5000; ++line) {
+          XELOGI("said {} {} {}", thread, line, std::string(line % 700, 'x'));
+        }
+      });
+    }
+    for (std::thread& thread : threads) {
+      thread.join();
+    }
+    xe::FlushLog();
+  }
 
   pogue::Menu menu("test");
   menu.on_action = [](const PogueOverlayAction& action) {

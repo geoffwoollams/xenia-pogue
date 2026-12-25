@@ -112,7 +112,7 @@ index b99da7385c..0009a896cd 100644
   public:
    explicit InputSystem(xe::ui::Window* window);
 diff --git a/src/xenia/hid/sdl/sdl_input_driver.cc b/src/xenia/hid/sdl/sdl_input_driver.cc
-index b80b7799c1..89db936c94 100644
+index b80b7799c1..54e76f8280 100644
 --- a/src/xenia/hid/sdl/sdl_input_driver.cc
 +++ b/src/xenia/hid/sdl/sdl_input_driver.cc
 @@ -20,6 +20,7 @@
@@ -139,7 +139,15 @@ index b80b7799c1..89db936c94 100644
  namespace sdl {
  
  #if XE_PLATFORM_WIN32
-@@ -213,11 +216,15 @@ void SDLInputDriver::SDLEventThread(std::promise<X_STATUS> init_result) {
+@@ -143,6 +146,7 @@ SDLInputDriver::SDLInputDriver(xe::ui::Window* window, size_t window_z_order)
+ SDLInputDriver::~SDLInputDriver() {
+   if (sdl_thread_.joinable()) {
+     sdl_thread_should_exit_.store(true, std::memory_order_release);
++    sdl_thread_should_exit_.notify_all();
+     sdl_thread_.join();
+   }
+ }
+@@ -213,10 +217,17 @@ void SDLInputDriver::SDLEventThread(std::promise<X_STATUS> init_result) {
    sdl_gamepad_initialized_ = true;
  
    LoadGameControllerDB();
@@ -148,15 +156,16 @@ index b80b7799c1..89db936c94 100644
    init_result.set_value(X_STATUS_SUCCESS);
  
    while (!sdl_thread_should_exit_.load(std::memory_order_acquire)) {
--    SDL_PumpEvents();
-+    // With a window open, events are the UI thread's to pump.
-+    if (!SDL_WasInit(SDL_INIT_VIDEO)) {
-+      SDL_PumpEvents();
++    // With a window open, events are the UI thread's to pump, and there is
++    // nothing left to do here until the end.
++    if (SDL_WasInit(SDL_INIT_VIDEO)) {
++      sdl_thread_should_exit_.wait(false, std::memory_order_acquire);
++      break;
 +    }
+     SDL_PumpEvents();
      xe::threading::Sleep(std::chrono::milliseconds(8));
    }
- 
-@@ -679,8 +686,8 @@ void SDLInputDriver::HandleEvent(const SDL_Event& event) {
+@@ -679,8 +690,8 @@ void SDLInputDriver::HandleEvent(const SDL_Event& event) {
    assert(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, SDL_EVENT_FIRST,
                          SDL_EVENT_LAST) < 0xFFFF);
  
@@ -167,7 +176,7 @@ index b80b7799c1..89db936c94 100644
      SDL_FlushEvents(SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_FINGER_DOWN - 1);
      sdl_events_unflushed_ = 0;
    }
-@@ -708,8 +715,24 @@ void SDLInputDriver::HandleEvent(const SDL_Event& event) {
+@@ -708,8 +719,24 @@ void SDLInputDriver::HandleEvent(const SDL_Event& event) {
        }
        break;
      }
@@ -193,7 +202,7 @@ index b80b7799c1..89db936c94 100644
        break;
      case SDL_EVENT_GAMEPAD_REMOVED:
        OnControllerDeviceRemoved(event);
-@@ -727,9 +750,206 @@ void SDLInputDriver::HandleEvent(const SDL_Event& event) {
+@@ -727,9 +754,206 @@ void SDLInputDriver::HandleEvent(const SDL_Event& event) {
    return;
  }
  
@@ -402,7 +411,7 @@ index b80b7799c1..89db936c94 100644
    if (!controller) {
      assert_always();
      return;
-@@ -777,6 +997,7 @@ void SDLInputDriver::OnControllerDeviceAdded(const SDL_Event& event) {
+@@ -777,6 +1001,7 @@ void SDLInputDriver::OnControllerDeviceAdded(const SDL_Event& event) {
      auto& state = controllers_.at(user_id);
      state = {controller, {}};
      state.xinput_slot = xinput_slot;
@@ -410,7 +419,7 @@ index b80b7799c1..89db936c94 100644
      // XInput seems to start with packet_number = 1 .
      state.state_changed = true;
      UpdateXCapabilities(state);
-@@ -1045,10 +1266,7 @@ std::vector<InputDeviceInfo> SDLInputDriver::EnumerateDevices() {
+@@ -1045,10 +1270,7 @@ std::vector<InputDeviceInfo> SDLInputDriver::EnumerateDevices() {
      const char* name = GetDeviceName(sdl);
      auto* joystick = SDL_GetGamepadJoystick(sdl);
      if (joystick) {
