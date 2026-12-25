@@ -18,14 +18,14 @@ save 01-build.patch CMakeLists.txt third_party/CMakeLists.txt src/xenia/CMakeLis
 save 02-input.patch 'src/xenia/hid/*.cc' 'src/xenia/hid/*.h'
 save 07-pause.patch src/xenia/kernel/guest_scheduler.cc src/xenia/base/clock.cc src/xenia/base/clock.h src/xenia/gpu/graphics_system.cc src/xenia/apu/sdl src/xenia/apu/audio_system.cc
 save 08-title-bar.patch src/xenia/ui/presenter.cc src/xenia/ui/presenter.h
-save 03-quiet.patch src/xenia/base ':!src/xenia/base/clock.*' ':!src/xenia/base/mapped_memory.h' src/xenia/cpu ':!src/xenia/cpu/lzx.cc' ':!src/xenia/cpu/xex_module.cc' src/xenia/helper src/xenia/gpu/vulkan/vulkan_graphics_system.cc src/xenia/ui/vulkan src/xenia/kernel/xboxkrnl src/xenia/emulator.cc src/xenia/emulator.h
+save 03-quiet.patch src/xenia/base ':!src/xenia/base/clock.*' ':!src/xenia/base/mapped_memory.h' src/xenia/cpu ':!src/xenia/cpu/lzx.cc' ':!src/xenia/cpu/xex_module.*' src/xenia/helper src/xenia/gpu/vulkan/vulkan_graphics_system.cc src/xenia/ui/vulkan src/xenia/kernel/xboxkrnl src/xenia/emulator.cc src/xenia/emulator.h
 save 06-resolution.patch src/xenia/gpu/vulkan/vulkan_command_processor.cc
 save 04-chosen-patches.patch 'src/xenia/patcher/*.cc'
-save 05-no-internet.patch 'src/xenia/kernel/xam/*.cc' ':!src/xenia/kernel/xam/xdbf' src/xenia/kernel/xsocket.cc
+save 05-no-internet.patch 'src/xenia/kernel/xam/*.cc' ':!src/xenia/kernel/xam/xdbf' ':!src/xenia/kernel/xam/user_profile.cc' src/xenia/kernel/xsocket.cc
 save 11-player-name.patch src/xenia/kernel/xam/user_profile.h
 save 09-system-link.patch 'src/xenia/net/*.cc' 'src/xenia/net/*.h'
 save 10-framebuffers.patch src/xenia/gpu/vulkan/vulkan_render_target_cache.cc src/xenia/gpu/vulkan/vulkan_render_target_cache.h
-save 12-damaged-files.patch src/xenia/base/mapped_memory.h src/xenia/cpu/lzx.cc src/xenia/cpu/xex_module.cc src/xenia/gpu/shader_storage.h src/xenia/kernel/user_module.cc src/xenia/kernel/util src/xenia/kernel/xam/xdbf src/xenia/vfs
+save 12-damaged-files.patch src/xenia/base/mapped_memory.h src/xenia/cpu/lzx.cc src/xenia/cpu/xex_module.cc src/xenia/cpu/xex_module.h src/xenia/gpu/shader_storage.h src/xenia/kernel/user_module.cc src/xenia/kernel/util src/xenia/kernel/xam/xdbf src/xenia/kernel/xam/user_profile.cc src/xenia/vfs
 save 13-index-upload.patch src/xenia/gpu/vulkan/vulkan_primitive_processor.cc
 # nothing left out
 left=$(comm -23 <(changes --name-only | sort) <(sed -n 's|^diff --git a/.* b/||p' patches/*.patch | sort))

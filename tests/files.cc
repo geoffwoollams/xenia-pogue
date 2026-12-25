@@ -5,6 +5,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -21,6 +22,7 @@
 #include "xenia/cpu/xex_module.h"
 #include "xenia/gpu/shader_storage.h"
 #include "xenia/kernel/util/xex2_util.h"
+#include "xenia/kernel/xam/xdbf/gpd_info.h"
 #include "xenia/kernel/xam/xdbf/spa_info.h"
 #include "xenia/memory.h"
 #include "xenia/vfs/devices/disc_image_device.h"
@@ -111,16 +113,33 @@ Bytes Compressed(const Bytes& chunks, uint32_t block_size, uint32_t window) {
   return xex;
 }
 
-bool Loads(const Bytes& xex) {
+// A program of a page of 64 KB, of which |data_size| bytes are in the file and the rest are zeros
+Bytes Program(uint32_t data_size, uint32_t blocks = 1) {
+  Bytes xex = Header(XEX_HEADER_FILE_FORMAT_INFO);
+  Put<uint32_t>(xex, kValue, 8 + 8 * blocks);
+  Put<uint16_t>(xex, kValue + 4, 0);
+  Put<uint16_t>(xex, kValue + 6, 1);
+  Put<uint32_t>(xex, kValue + 8, data_size);
+  Put<uint32_t>(xex, kValue + 12, 0x10000 - data_size);
+  Put<uint32_t>(xex, kSecurity + 0x180, 1);
+  Put<uint32_t>(xex, kSecurity + 0x184, 1 << 4 | 2);
+  xex.resize(xex.size() + 64, 1);
+  return xex;
+}
+
+// Whether it is refused, or with |sound| whether it isn't
+bool Loads(const Bytes& xex, bool sound = false) {
   xe::Memory memory;
   if (!memory.Initialize()) {
-    return true;
+    std::puts("no memory for a program");
+    std::fflush(stdout);
+    return false;
   }
   xe::cpu::Processor processor(&memory, nullptr);
   xe::cpu::XexModule module(&processor, nullptr);
   const bool loaded = module.Load("test.xex", "test.xex", xex.data(), xex.size());
   std::fflush(stdout);
-  _exit(loaded ? 1 : 0);  // (nothing is taken apart again)
+  _exit(loaded != sound);  // (nothing is taken apart again)
 }
 
 void Programs(const fs::path& work) {
@@ -168,8 +187,11 @@ void Programs(const fs::path& work) {
     Put<uint32_t>(xex, 0x10, 0x7FFFFFF0);
     return Loads(xex);
   });
+  Check("a sound program", [] { return Loads(Program(64), true); });
+  Check("a program with more in it than the file", [] { return Loads(Program(65)); });
+  Check("a program with more blocks than its header", [] { return Loads(Program(64, 0x10000000)); });
   Check("a program with more pages than its header", [] {
-    Bytes xex = Header(0);
+    Bytes xex = Program(64);
     Put<uint32_t>(xex, kSecurity + 0x180, 0x7FFFFFFF);
     return Loads(xex);
   });
@@ -325,6 +347,107 @@ void Databases() {
   });
 }
 
+// What is kept of a game's achievements: one entry of |data| bytes, and one free place
+Bytes Kept(uint32_t data, uint32_t free_count, uint32_t free_used, uint32_t free_offset, uint32_t free_size) {
+  Bytes kept(24 + 18 + 8 + data);
+  Put<uint32_t>(kept, 0, 0x58444246);
+  Put<uint32_t>(kept, 4, 0x10000);
+  Put<uint32_t>(kept, 8, 1);
+  Put<uint32_t>(kept, 12, 1);
+  Put<uint32_t>(kept, 16, free_count);
+  Put<uint32_t>(kept, 20, free_used);
+  Put<uint16_t>(kept, 24, 2);  // a picture
+  Put<uint64_t>(kept, 26, 5);
+  Put<uint32_t>(kept, 34, 0);
+  Put<uint32_t>(kept, 38, data);
+  Put<uint32_t>(kept, 42, free_offset);
+  Put<uint32_t>(kept, 46, free_size);
+  std::fill(kept.begin() + 50, kept.end(), uint8_t(7));
+  return kept;
+}
+
+void Achievements() {
+  using xe::kernel::xam::GpdInfo;
+  const auto keeps = [](const Bytes& data) {
+    GpdInfo info(1, data);
+    if (!info.IsValid()) {
+      return false;
+    }
+    const Bytes more(3000, 9);
+    info.AddImage(6, more);
+    const GpdInfo again(1, info.Serialize());
+    const auto first = again.GetImage(5), second = again.GetImage(6);
+    return again.IsValid() && first.size() == 5000 && std::ranges::count(first, 7) == 5000 && std::ranges::equal(second, more);
+  };
+  Check("sound achievements are written as they were", [] {
+    const Bytes data = Kept(5000, 1, 1, 5000, 0xFFFFFFFF - 5000);
+    return GpdInfo(1, data).Serialize() == data;
+  });
+  Check("sound achievements", [&] { return keeps(Kept(5000, 1, 1, 5000, 0xFFFFFFFF - 5000)); });
+  Check("achievements that end before their entries", [&] { return keeps(Kept(5000, 1, 1, 0, 0xFFFFFFFF)); });
+  Check("achievements that end nowhere", [&] { return keeps(Kept(5000, 1, 0, 0, 0)); });
+  Check("achievements that end far away", [&] { return Modest([&] { return keeps(Kept(5000, 1, 1, 0xF0000000, 5)); }); });
+  Check("achievements without room for an end", [] { return !GpdInfo(1, Kept(5000, 0, 1, 0, 0)).IsValid(); });
+  Check("achievements with more places than the file", [] { return !GpdInfo(1, Kept(5000, 0x10000000, 1, 0, 0)).IsValid(); });
+}
+
+// Statistics and what others see of a player, with counts that the section has or hasn't room for
+void Tables() {
+  using xe::kernel::xam::SpaInfo;
+  const auto section = [](uint64_t id, const std::vector<uint32_t>& values) {
+    Bytes data(24 + 18 + 8);
+    Put<uint32_t>(data, 0, 0x58444246);
+    Put<uint32_t>(data, 4, 0x10000);
+    for (const size_t at : {8, 12, 16, 20}) {
+      Put<uint32_t>(data, at, 1);
+    }
+    Put<uint16_t>(data, 24, 1);
+    Put<uint64_t>(data, 26, id);
+    Put<uint32_t>(data, 38, uint32_t(values.size() * 4));
+    for (const uint32_t value : values) {
+      Put<uint32_t>(data, data.size(), value);
+    }
+    return data;
+  };
+  constexpr uint32_t kBag = 0x5850424D;
+  Check("what others see", [&] {
+    // A bag with a context, then one mode whose bag has a property. (The count of the modes is of two bytes, and moves the rest.)
+    Bytes data = section(xe::kernel::xam::kXdbfIdXrpt, {0x58525054, 1, 0, kBag, 1, 20, 1, 0, 77});
+    Bytes mode = section(0, {kBag, 1, 20, 0, 1, 88});
+    Put<uint16_t>(data, data.size(), 1);
+    data.insert(data.end(), mode.begin() + 50, mode.end());
+    Put<uint32_t>(data, 38, uint32_t(data.size() - 50));
+    SpaInfo info{std::span<uint8_t>(data)};
+    info.Load();
+    const auto got = info.GetPresenceMode(0);
+    return got && got->properties.contains(88) && !info.GetPresenceMode(1);
+  });
+  for (const uint32_t count : {1000u, 0xFFFFFFFFu}) {
+    Check("more to see than there is room for", [&] {
+      Bytes data = section(xe::kernel::xam::kXdbfIdXrpt, {0x58525054, 1, 0, kBag, 1, 20, count, count});
+      SpaInfo info{std::span<uint8_t>(data)};
+      info.Load();
+      return !info.GetPresenceMode(0);
+    });
+    Check("more statistics than there is room for", [&] {
+      Bytes data = section(xe::kernel::xam::kXdbfIdXvc2, {0x58564332, 1, 0, count, count, count});
+      SpaInfo info{std::span<uint8_t>(data)};
+      info.Load();
+      return !info.GetStatsView(0);
+    });
+    Check("a description longer than its section", [&] {
+      Bytes data = section(xe::kernel::xam::kXdbfIdXsrc, {0x58535243, 1, 0, count, 5, 5});
+      SpaInfo info{std::span<uint8_t>(data)};
+      uint32_t compressed = 0, decompressed = 0;
+      return !info.ReadXLast(compressed, decompressed);
+    });
+  }
+  Check("a title without its data", [&] {
+    Bytes data = section(xe::kernel::xam::kXdbfIdXthd, {});
+    return SpaInfo{std::span<uint8_t>(data)}.title_id() == 0;
+  });
+}
+
 void Shaders(const fs::path& work) {
   Check("a kept shader longer than the file", [&] {
     return Modest([&] {
@@ -356,6 +479,8 @@ int main(int argc, char** argv) {
   Discs(work);
   Folders(work);
   Databases();
+  Achievements();
+  Tables();
   Shaders(work);
   std::printf("files: %d passed, %d failed\n", passed, failed);
   return failed != 0;

@@ -61,7 +61,7 @@ index f774f51c3f..1ade3eb327 100644
              cur_patch->compressed_len - 4;  // -4 because of patch_data field
  
 diff --git a/src/xenia/cpu/xex_module.cc b/src/xenia/cpu/xex_module.cc
-index 9ac0b45990..c74208f9dd 100644
+index 9ac0b45990..fa4b250716 100644
 --- a/src/xenia/cpu/xex_module.cc
 +++ b/src/xenia/cpu/xex_module.cc
 @@ -53,8 +53,6 @@ DEFINE_bool(
@@ -73,7 +73,121 @@ index 9ac0b45990..c74208f9dd 100644
  static constexpr uint8_t xe_xex1_retail_key[16] = {
      0xA2, 0x6C, 0x10, 0xF7, 0x1F, 0xD9, 0x35, 0xE9,
      0x8B, 0x99, 0x92, 0x2C, 0xE9, 0x32, 0x15, 0x72};
-@@ -517,7 +515,14 @@ int XexModule::ApplyPatch(XexModule* module) {
+@@ -206,7 +204,37 @@ static bool DeltaImageKeyMatches(const uint8_t* patched_session_key,
+   return std::memcmp(key, original_session_key, 0x10) == 0;
+ }
+ 
++// Whether the header, the security info in it and the page descriptors after
++// that are all in the file, whose sizes and offsets can be anything.
++template <typename SecurityInfo>
++static bool HeadersFit(const xex2_header* header, size_t length) {
++  const size_t size = header->header_size;
++  const size_t security = header->security_offset;
++  if (size < sizeof(xex2_header) || size > length || security > size ||
++      size - security < offsetof(SecurityInfo, page_descriptors)) {
++    return false;
++  }
++  const auto* info = reinterpret_cast<const SecurityInfo*>(
++      reinterpret_cast<const uint8_t*>(header) + security);
++  return info->page_descriptor_count <=
++         (size - security - offsetof(SecurityInfo, page_descriptors)) /
++             sizeof(xex2_page_descriptor);
++}
++
++static bool HeadersFit(XexModule::XexFormat format, const xex2_header* header,
++                       size_t length) {
++  switch (format) {
++    case XexModule::kFormatXex25:
++      return HeadersFit<xex25_security_info>(header, length);
++    case XexModule::kFormatXex1:
++      return HeadersFit<xex1_security_info>(header, length);
++    default:
++      return HeadersFit<xex2_security_info>(header, length);
++  }
++}
++
+ int XexModule::PatchHeaders(const xex2_opt_delta_patch_descriptor& descriptor,
++                            size_t descriptor_room,
+                             uint32_t window_size,
+                             std::vector<uint8_t>& headers) {
+   const auto* patch_header = &descriptor;
+@@ -268,7 +296,9 @@ int XexModule::PatchHeaders(const xex2_opt_delta_patch_descriptor& descriptor,
+   }
+ 
+   // Apply header patch...
+-  uint32_t headerpatch_size = patch_header->size;
++  const size_t headerpatch_size = std::min<size_t>(
++      patch_header->size,
++      descriptor_room - offsetof(xex2_opt_delta_patch_descriptor, info));
+ 
+   // lzxdelta_apply_patch only reads the patch.
+   int result_code = lzxdelta_apply_patch(
+@@ -391,8 +421,10 @@ bool XexModule::PatchKeyFits(std::span<const uint8_t> base_headers,
+   }
+   std::vector<uint8_t> headers(base_headers.begin(), base_headers.end());
+   uint8_t patched_key[0x10];
+-  return !PatchHeaders(*descriptor, format->compression_info.normal.window_size,
+-                       headers) &&
++  return !PatchHeaders(*descriptor,
++                       size_t(patch_headers.data() + patch_headers.size() -
++                              reinterpret_cast<const uint8_t*>(descriptor)),
++                       format->compression_info.normal.window_size, headers) &&
+          ReadSessionKey(headers, dev_kit, patched_key) &&
+          DeltaImageKeyMatches(patched_key, descriptor->image_key_source,
+                               original_key);
+@@ -418,15 +450,36 @@ int XexModule::ApplyPatch(XexModule* module) {
+   const uint32_t original_base_address = module->base_address();
+ 
+   // Patch base XEX header
++  const size_t patch_room = GetXexOptHeaderRoom(xex_header(), patch_header);
+   auto file_format_header = opt_file_format_info();
+-  assert_not_null(file_format_header);
+-  int result_code = PatchHeaders(
+-      *patch_header, file_format_header->compression_info.normal.window_size,
+-      module->xex_header_mem_);
++  if (!file_format_header || patch_room < sizeof(*patch_header)) {
++    XELOGE("XEX patch headers are incomplete");
++    return 1;
++  }
++  int result_code =
++      PatchHeaders(*patch_header, patch_room,
++                   file_format_header->compression_info.normal.window_size,
++                   module->xex_header_mem_);
+   if (result_code) {
+     return result_code;
+   }
+ 
++  // The patched header has sizes and offsets of its own.
++  constexpr uint32_t kMostHeaders = 16 * 1024 * 1024;
++  if (module->xex_header_mem_.size() < sizeof(xex2_header) ||
++      module->xex_header()->header_size > kMostHeaders) {
++    XELOGE("XEX patch leaves no valid headers");
++    return 12;
++  }
++  if (module->xex_header()->header_size > module->xex_header_mem_.size()) {
++    module->xex_header_mem_.resize(module->xex_header()->header_size);
++  }
++  if (!HeadersFit(module->xex_format_, module->xex_header(),
++                  module->xex_header_mem_.size())) {
++    XELOGE("XEX patch leaves no valid headers");
++    return 12;
++  }
++
+   // Update security info context with latest security info data
+   module->ReadSecurityInfo();
+ 
+@@ -439,6 +492,10 @@ int XexModule::ApplyPatch(XexModule* module) {
+     XELOGI("Patch for module: {} changed base_address from {:08X} to {:08X}",
+            module->name(), original_base_address, module->base_address_);
+   }
++  if (!module->memory()->LookupHeap(module->base_address_)) {
++    XELOGE("XEX patch leaves no valid base address");
++    return 12;
++  }
+   const uint32_t new_image_size = module->image_size();
+   std::vector<uint8_t>& image = module->image_;
+ 
+@@ -517,7 +574,14 @@ int XexModule::ApplyPatch(XexModule* module) {
  
    uint8_t digest[0x14];
    // Now loop through each block and apply the delta patches inside
@@ -88,7 +202,33 @@ index 9ac0b45990..c74208f9dd 100644
      const auto* next_block = (const xex2_compressed_block_info*)p;
  
      // Compare block hash, if no match we probably used wrong decrypt key
-@@ -808,7 +813,14 @@ int XexModule::ReadImageCompressed(const void* xex_addr, size_t xex_length) {
+@@ -609,7 +673,13 @@ bool XexModule::has_code() const {
+ 
+ int XexModule::ReadImage(const void* xex_addr, size_t xex_length,
+                          const uint8_t* key) {
+-  if (!opt_file_format_info()) {
++  const auto* format_info = opt_file_format_info();
++  if (!format_info ||
++      GetXexOptHeaderRoom(xex_header(), format_info) <
++          offsetof(xex2_opt_file_format_info, compression_info) ||
++      (format_info->compression_type == XEX_COMPRESSION_NORMAL &&
++       GetXexOptHeaderRoom(xex_header(), format_info) <
++           sizeof(xex2_opt_file_format_info))) {
+     return 1;
+   }
+ 
+@@ -700,7 +770,9 @@ int XexModule::ReadImageBasicCompressed(const void* xex_addr,
+   auto* file_info = opt_file_format_info();
+   auto& comp_info = file_info->compression_info.basic;
+ 
+-  uint32_t block_count = (file_info->info_size - 8) / 8;
++  const size_t info_size = std::min<size_t>(
++      file_info->info_size, GetXexOptHeaderRoom(xex_header(), file_info));
++  const size_t block_count = info_size < 8 ? 0 : (info_size - 8) / 8;
+ 
+   // Calculate the total size of the XEX image from its headers.
+   uint32_t total_size = 0;
+@@ -808,7 +880,14 @@ int XexModule::ReadImageCompressed(const void* xex_addr, size_t xex_length) {
    int result_code = 0;
  
    uint8_t block_calced_digest[0x14];
@@ -103,7 +243,7 @@ index 9ac0b45990..c74208f9dd 100644
      const uint8_t* pnext = p + cur_block->block_size;
      const auto* next_block = (const xex2_compressed_block_info*)p;
  
-@@ -823,17 +835,25 @@ int XexModule::ReadImageCompressed(const void* xex_addr, size_t xex_length) {
+@@ -823,17 +902,25 @@ int XexModule::ReadImageCompressed(const void* xex_addr, size_t xex_length) {
      p += 4;
      p += 20;
  
@@ -130,27 +270,7 @@ index 9ac0b45990..c74208f9dd 100644
  
      p = pnext;
      cur_block = next_block;
-@@ -1001,9 +1021,30 @@ void XexModule::ReadSecurityInfo() {
-   }
- }
- 
-+// Whether the header, the security info in it and the page descriptors after
-+// that are all in the file, whose sizes and offsets can be anything.
-+template <typename SecurityInfo>
-+static bool HeadersFit(const xex2_header* header, size_t length) {
-+  const size_t size = header->header_size;
-+  const size_t security = header->security_offset;
-+  if (size < sizeof(xex2_header) || size > length || security > size ||
-+      size - security < offsetof(SecurityInfo, page_descriptors)) {
-+    return false;
-+  }
-+  const auto* info = reinterpret_cast<const SecurityInfo*>(
-+      reinterpret_cast<const uint8_t*>(header) + security);
-+  return info->page_descriptor_count <=
-+         (size - security - offsetof(SecurityInfo, page_descriptors)) /
-+             sizeof(xex2_page_descriptor);
-+}
-+
+@@ -1004,6 +1091,10 @@ void XexModule::ReadSecurityInfo() {
  bool XexModule::Load(const std::string_view name, const std::string_view path,
                       const void* xex_addr, size_t xex_length) {
    auto src_header = reinterpret_cast<const xex2_header*>(xex_addr);
@@ -161,15 +281,11 @@ index 9ac0b45990..c74208f9dd 100644
  
    switch (src_header->magic) {
      case kXEX0Signature:
-@@ -1034,6 +1075,15 @@ bool XexModule::Load(const std::string_view name, const std::string_view path,
+@@ -1034,6 +1125,11 @@ bool XexModule::Load(const std::string_view name, const std::string_view path,
        return false;
    }
  
-+  if (!(xex_format_ == kFormatXex25
-+            ? HeadersFit<xex25_security_info>(src_header, xex_length)
-+        : xex_format_ == kFormatXex1
-+            ? HeadersFit<xex1_security_info>(src_header, xex_length)
-+            : HeadersFit<xex2_security_info>(src_header, xex_length))) {
++  if (!HeadersFit(xex_format_, src_header, xex_length)) {
 +    XELOGE("XEX headers don't fit the file");
 +    return false;
 +  }
@@ -177,7 +293,7 @@ index 9ac0b45990..c74208f9dd 100644
    assert_false(loaded_);
    loaded_ = true;
  
-@@ -1053,6 +1103,10 @@ bool XexModule::Load(const std::string_view name, const std::string_view path,
+@@ -1053,6 +1149,10 @@ bool XexModule::Load(const std::string_view name, const std::string_view path,
    if (GetOptHeader(XEX_HEADER_IMAGE_BASE_ADDRESS, &base_addr_opt)) {
      base_address_ = *base_addr_opt;
    }
@@ -188,21 +304,80 @@ index 9ac0b45990..c74208f9dd 100644
  
    // Setup debug info.
    name_ = name;
-@@ -1206,9 +1260,9 @@ bool XexModule::LoadContinue() {
+@@ -1156,8 +1256,10 @@ bool XexModule::LoadContinue() {
+   xex2_opt_generic_u32* alternate_titleids;
+   if (GetOptHeader(xex2_header_keys::XEX_HEADER_ALTERNATE_TITLE_IDS,
+                    &alternate_titleids)) {
+-    auto count = alternate_titleids->count();
+-    for (uint32_t i = 0; i < count; i++) {
++    const size_t size = std::min<size_t>(
++        alternate_titleids->size,
++        GetXexOptHeaderRoom(xex_header(), alternate_titleids));
++    for (size_t i = 0; (i + 2) * sizeof(uint32_t) <= size; i++) {
+       opt_alternate_title_ids_.push_back(alternate_titleids->values[i]);
+     }
+   }
+@@ -1198,21 +1300,31 @@ bool XexModule::LoadContinue() {
+   xex2_opt_import_libraries* opt_import_libraries = nullptr;
+   GetOptHeader(XEX_HEADER_IMPORT_LIBRARIES, &opt_import_libraries);
+ 
+-  if (opt_import_libraries) {
++  const size_t import_room =
++      opt_import_libraries
++          ? GetXexOptHeaderRoom(xex_header(), opt_import_libraries)
++          : 0;
++  if (import_room >= sizeof(xex2_opt_import_libraries)) {
+     // FIXME: Don't know if 32 is the actual limit, but haven't seen more than
+     // 2.
+     const char* string_table[32];
+     std::memset(string_table, 0, sizeof(string_table));
  
      // Parse the string table
-     for (size_t i = 0, o = 0; i < opt_import_libraries->string_table.size &&
+-    for (size_t i = 0, o = 0; i < opt_import_libraries->string_table.size &&
 -                              o < opt_import_libraries->string_table.count;
++    const size_t string_table_size = std::min<size_t>(
++        opt_import_libraries->string_table.size, import_room - 12);
++    for (size_t i = 0, o = 0; i < string_table_size &&
 +                              o < opt_import_libraries->string_table.count &&
 +                              o < xe::countof(string_table);
           ++o) {
 -      assert_true(o < xe::countof(string_table));
        const char* str = &opt_import_libraries->string_table.data[i];
++      const size_t length = strnlen(str, string_table_size - i);
++      if (length == string_table_size - i) {
++        break;
++      }
  
        string_table[o] = str;
-@@ -1233,9 +1287,11 @@ bool XexModule::LoadContinue() {
+-      i += std::strlen(str) + 1;
++      i += length + 1;
+ 
+       // Padding
+       if ((i % 4) != 0) {
+@@ -1225,17 +1337,31 @@ bool XexModule::LoadContinue() {
+         execution_info ? static_cast<uint32_t>(execution_info->title_id) : 0;
+ 
+     auto library_data = reinterpret_cast<uint8_t*>(opt_import_libraries);
+-    uint32_t library_offset = opt_import_libraries->string_table.size + 12;
++    uint64_t library_offset =
++        uint64_t(opt_import_libraries->string_table.size) + 12;
+     while (library_offset < opt_import_libraries->size) {
++      constexpr size_t kLibrarySize =
++          offsetof(xex2_import_library, import_table);
++      if (library_offset + kLibrarySize > import_room) {
++        XELOGE("XEX import libraries go on after the header");
++        break;
++      }
+       auto library =
+           reinterpret_cast<xex2_import_library*>(library_data + library_offset);
+       if (!library->size) {
          break;
        }
++      if (library->count * sizeof(uint32_t) >
++          import_room - library_offset - kLibrarySize) {
++        XELOGE("XEX import library has more imports than the header");
++        break;
++      }
        size_t library_name_index = library->name_index & 0xFF;
 -      assert_true(library_name_index <
 -                  opt_import_libraries->string_table.count);
@@ -215,7 +390,7 @@ index 9ac0b45990..c74208f9dd 100644
        auto library_name = std::string(string_table[library_name_index]);
  
        if (!kernel_state_->IsModuleLoaded(library_name)) {
-@@ -1278,9 +1334,7 @@ bool XexModule::LoadContinue() {
+@@ -1278,9 +1404,7 @@ bool XexModule::LoadContinue() {
      }
    }
  
@@ -226,6 +401,20 @@ index 9ac0b45990..c74208f9dd 100644
  
    // Setup memory protection.
    for (uint32_t i = 0, page = 0; i < sec_header->page_descriptor_count; i++) {
+diff --git a/src/xenia/cpu/xex_module.h b/src/xenia/cpu/xex_module.h
+index f6e2d588ce..8b03a668ec 100644
+--- a/src/xenia/cpu/xex_module.h
++++ b/src/xenia/cpu/xex_module.h
+@@ -293,7 +293,9 @@ class XexModule : public xe::cpu::Module {
+   void ReadSecurityInfo();
+   // Applies a patch's header delta to |headers|, the base's own or a copy.
+   // Returns 0 or ApplyPatch's error code.
++  // |descriptor_room| is how much there is from |descriptor| on.
+   static int PatchHeaders(const xex2_opt_delta_patch_descriptor& descriptor,
++                          size_t descriptor_room,
+                           uint32_t window_size, std::vector<uint8_t>& headers);
+   // Whether image_ starts with a PE image.
+   bool is_valid_executable() const;
 diff --git a/src/xenia/gpu/shader_storage.h b/src/xenia/gpu/shader_storage.h
 index 3c9f928e5b..ee04360b18 100644
 --- a/src/xenia/gpu/shader_storage.h
@@ -289,7 +478,7 @@ index 65c0c63964..6c78fc4f3e 100644
                            (uint16_t)library->count);
  
 diff --git a/src/xenia/kernel/util/xex2_util.h b/src/xenia/kernel/util/xex2_util.h
-index 0365fd1234..de6243ef6b 100644
+index 0365fd1234..5ed74028a3 100644
 --- a/src/xenia/kernel/util/xex2_util.h
 +++ b/src/xenia/kernel/util/xex2_util.h
 @@ -10,6 +10,8 @@
@@ -319,16 +508,53 @@ index 0365fd1234..de6243ef6b 100644
      const xex2_opt_header& opt_header = header->headers[i];
      if (opt_header.key == key) {
        switch (key & 0xFF) {
-@@ -37,6 +48,9 @@ inline bool GetXexOptHeader(const xex2_header* header, xex2_header_keys key,
+@@ -37,6 +48,12 @@ inline bool GetXexOptHeader(const xex2_header* header, xex2_header_keys key,
                reinterpret_cast<const void*>(&opt_header.value));
            break;
          default:
-+          if (opt_header.offset >= header_size) {
++          // The key says how many dwords it has, or that the first is its size.
++          if (uint64_t(opt_header.offset) +
++                  ((key & 0xFF) == 0xFF ? 1 : key & 0xFF) * sizeof(uint32_t) >
++              header_size) {
 +            return false;
 +          }
            *out_ptr =
                reinterpret_cast<void*>(uintptr_t(header) + opt_header.offset);
            break;
+@@ -47,6 +64,12 @@ inline bool GetXexOptHeader(const xex2_header* header, xex2_header_keys key,
+   return false;
+ }
+ 
++// How much of the header there is from |value|, which GetXexOptHeader found.
++inline size_t GetXexOptHeaderRoom(const xex2_header* header,
++                                  const void* value) {
++  return header->header_size - (uintptr_t(value) - uintptr_t(header));
++}
++
+ template <typename T>
+ inline bool GetXexOptHeader(const xex2_header* header, xex2_header_keys key,
+                             T* out_ptr) {
+diff --git a/src/xenia/kernel/xam/user_profile.cc b/src/xenia/kernel/xam/user_profile.cc
+index a6f895858a..6620b003a5 100644
+--- a/src/xenia/kernel/xam/user_profile.cc
++++ b/src/xenia/kernel/xam/user_profile.cc
+@@ -81,9 +81,14 @@ void UserProfile::LoadProfileGpds() {
+       continue;
+     }
+ 
++    GpdInfoTitle title_gpd(gpd->title_id, gpd_data);
++    // A damaged one is made anew when its title runs.
++    if (!title_gpd.IsValid()) {
++      continue;
++    }
++
+     // Use insert_or_assign to replace existing GPDs when reloading
+-    games_gpd_.insert_or_assign(gpd->title_id,
+-                                GpdInfoTitle(gpd->title_id, gpd_data));
++    games_gpd_.insert_or_assign(gpd->title_id, title_gpd);
+   }
+ }
+ 
 diff --git a/src/xenia/kernel/xam/xdbf/gpd_info.cc b/src/xenia/kernel/xam/xdbf/gpd_info.cc
 index dfe8565680..07124c3182 100644
 --- a/src/xenia/kernel/xam/xdbf/gpd_info.cc
@@ -343,18 +569,19 @@ index dfe8565680..07124c3182 100644
    }
  }
 diff --git a/src/xenia/kernel/xam/xdbf/spa_info.cc b/src/xenia/kernel/xam/xdbf/spa_info.cc
-index dbf41b115c..f47e1728b9 100644
+index dbf41b115c..2fb55bb3fa 100644
 --- a/src/xenia/kernel/xam/xdbf/spa_info.cc
 +++ b/src/xenia/kernel/xam/xdbf/spa_info.cc
-@@ -9,6 +9,7 @@
+@@ -9,6 +9,8 @@
  
  #include "xenia/kernel/xam/xdbf/spa_info.h"
  
 +#include <algorithm>
++#include <cstring>
  #include <tuple>
  
  namespace xe {
-@@ -49,12 +50,21 @@ bool operator<=(const SpaInfo& first, const SpaInfo& second) {
+@@ -49,12 +51,21 @@ bool operator<=(const SpaInfo& first, const SpaInfo& second) {
    return first < second || first == second;
  }
  
@@ -377,7 +604,7 @@ index dbf41b115c..f47e1728b9 100644
        continue;
      }
  
-@@ -65,11 +75,18 @@ void SpaInfo::LoadLanguageData() {
+@@ -65,11 +76,18 @@ void SpaInfo::LoadLanguageData() {
  
      const uint8_t* ptr = section->data.data() + sizeof(XdbfSectionHeaderEx);
  
@@ -396,7 +623,7 @@ index dbf41b115c..f47e1728b9 100644
  
        std::string string_data = std::string(
            reinterpret_cast<const char*>(ptr + sizeof(XdbfStringTableEntry)),
-@@ -87,7 +104,7 @@ void SpaInfo::LoadLanguageData() {
+@@ -87,7 +105,7 @@ void SpaInfo::LoadLanguageData() {
  void SpaInfo::LoadAchievements() {
    auto section =
        GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXach);
@@ -405,7 +632,7 @@ index dbf41b115c..f47e1728b9 100644
      return;
    }
  
-@@ -99,7 +116,10 @@ void SpaInfo::LoadAchievements() {
+@@ -99,7 +117,10 @@ void SpaInfo::LoadAchievements() {
    AchievementTableEntry* ptr = reinterpret_cast<AchievementTableEntry*>(
        section->data.data() + sizeof(XdbfSectionHeaderEx));
  
@@ -417,7 +644,7 @@ index dbf41b115c..f47e1728b9 100644
      achievements_.push_back(&ptr[i]);
    }
  }
-@@ -108,7 +128,8 @@ void SpaInfo::LoadProperties() {
+@@ -108,7 +129,8 @@ void SpaInfo::LoadProperties() {
    auto property_table =
        GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXprp);
  
@@ -427,7 +654,7 @@ index dbf41b115c..f47e1728b9 100644
      return;
    }
  
-@@ -118,11 +139,13 @@ void SpaInfo::LoadProperties() {
+@@ -118,11 +140,13 @@ void SpaInfo::LoadProperties() {
    assert_true(xprp_head->version == 1);
  
    const uint8_t* ptr = property_table->data.data() + sizeof(XdbfSectionHeader);
@@ -444,7 +671,7 @@ index dbf41b115c..f47e1728b9 100644
      auto entry = reinterpret_cast<const XdbfPropertyTableEntry*>(ptr);
      ptr += sizeof(XdbfPropertyTableEntry);
      properties_.push_back(entry);
-@@ -132,7 +155,8 @@ void SpaInfo::LoadProperties() {
+@@ -132,7 +156,8 @@ void SpaInfo::LoadProperties() {
  void SpaInfo::LoadContexts() {
    auto contexts_table =
        GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXctx);
@@ -454,7 +681,7 @@ index dbf41b115c..f47e1728b9 100644
      return;
    }
  
-@@ -142,11 +166,13 @@ void SpaInfo::LoadContexts() {
+@@ -142,17 +167,59 @@ void SpaInfo::LoadContexts() {
    assert_true(xcxt_head->version == 1);
  
    const uint8_t* ptr = contexts_table->data.data() + sizeof(XdbfSectionHeader);
@@ -471,8 +698,390 @@ index dbf41b115c..f47e1728b9 100644
      auto entry = reinterpret_cast<const XdbfContextTableEntry*>(ptr);
      ptr += sizeof(XdbfContextTableEntry);
      contexts_.push_back(entry);
+   }
+ }
+ 
++// Copies a T from |at| in the section and moves past it, false where the
++// section ends before that.
++template <typename T>
++static bool Read(const Entry* section, size_t& at, T& value) {
++  if (at > section->data.size() || section->data.size() - at < sizeof(T)) {
++    return false;
++  }
++  std::memcpy(&value, section->data.data() + at, sizeof(T));
++  at += sizeof(T);
++  return true;
++}
++
++static bool ReadPropertyBag(const Entry* section, size_t& at,
++                            PropertyBag& bag) {
++  const size_t start = at;
++  XdbfSectionHeader xpbm_head;
++  PropertyBagEntry counts;
++  if (!Read(section, at, xpbm_head) || !Read(section, at, counts)) {
++    return false;
++  }
++  assert_true(xpbm_head.magic == kXdbfSignatureXpbm);
++  assert_true(xpbm_head.version == 1);
++
++  xe::be<uint32_t> id;
++  for (uint32_t i = 0; i < counts.contexts_count; i++) {
++    if (!Read(section, at, id)) {
++      return false;
++    }
++    bag.contexts.insert(id);
++  }
++  for (uint32_t i = 0; i < counts.properties_count; i++) {
++    if (!Read(section, at, id)) {
++      return false;
++    }
++    bag.properties.insert(id);
++  }
++  at = start + xpbm_head.size + sizeof(uint32_t);
++  return true;
++}
++
+ void SpaInfo::LoadStatsViews() {
+   auto stats_metadata =
+       GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXvc2);
+@@ -160,98 +227,65 @@ void SpaInfo::LoadStatsViews() {
+     return;
+   }
+ 
+-  auto xvc2_head =
+-      reinterpret_cast<const XdbfSectionHeader*>(stats_metadata->data.data());
+-  assert_true(xvc2_head->magic == kXdbfSignatureXvc2);
+-  assert_true(xvc2_head->version == 1);
++  size_t at = 0;
++  XdbfSectionHeader xvc2_head;
++  xe::be<uint16_t> shared_view_count;
++  if (!Read(stats_metadata, at, xvc2_head) ||
++      !Read(stats_metadata, at, shared_view_count)) {
++    return;
++  }
++  assert_true(xvc2_head.magic == kXdbfSignatureXvc2);
++  assert_true(xvc2_head.version == 1);
+ 
+   std::vector<SharedView> shared_views = {};
+ 
+-  const uint16_t shared_view_metadata_count =
+-      xe::load_and_swap<uint16_t>(xvc2_head + 1);
+-
+-  auto shared_view_meta_table_entry_ptr =
+-      reinterpret_cast<const uint8_t*>(xvc2_head + 1);
+-
+-  shared_view_meta_table_entry_ptr += sizeof(uint16_t);
+-
+-  for (uint32_t i = 0; i < shared_view_metadata_count; i++) {
++  for (uint32_t i = 0; i < shared_view_count; i++) {
+     SharedView shared_view = {};
+ 
+-    auto shared_view_entry_ptr =
+-        reinterpret_cast<const SharedViewMetaTableEntry*>(
+-            shared_view_meta_table_entry_ptr);
+-
+-    auto view_field_ptr =
+-        reinterpret_cast<const ViewFieldEntry*>(shared_view_entry_ptr + 1);
+-
+-    for (uint32_t i = 0; i < shared_view_entry_ptr->column_count; i++) {
+-      shared_view.column_entries.push_back(
+-          *reinterpret_cast<const ViewFieldEntry*>(view_field_ptr + i));
++    SharedViewMetaTableEntry counts;
++    if (!Read(stats_metadata, at, counts)) {
++      return;
+     }
+-
+-    for (uint32_t i = 0; i < shared_view_entry_ptr->row_count; i++) {
+-      shared_view.row_entries.push_back(
+-          *reinterpret_cast<const ViewFieldEntry*>(
+-              view_field_ptr + shared_view_entry_ptr->column_count + i));
++    ViewFieldEntry field;
++    for (uint32_t j = 0; j < counts.column_count; j++) {
++      if (!Read(stats_metadata, at, field)) {
++        return;
++      }
++      shared_view.column_entries.push_back(field);
+     }
+-
+-    const uint32_t entries_count =
+-        shared_view_entry_ptr->column_count + shared_view_entry_ptr->row_count;
+-
+-    auto xpbm_head = reinterpret_cast<const XdbfSectionHeader*>(view_field_ptr +
+-                                                                entries_count);
+-
+-    assert_true(xpbm_head->magic == kXdbfSignatureXpbm);
+-    assert_true(xpbm_head->version == 1);
+-
+-    const PropertyBagEntry* property_bag_header_ptr =
+-        reinterpret_cast<const PropertyBagEntry*>(xpbm_head + 1);
+-
+-    auto contexts_ptr =
+-        reinterpret_cast<const xe::be<uint32_t>*>(property_bag_header_ptr + 1);
+-
+-    auto properties_ptr = reinterpret_cast<const xe::be<uint32_t>*>(
+-        contexts_ptr + property_bag_header_ptr->contexts_count);
+-
+-    for (uint32_t i = 0; i < property_bag_header_ptr->contexts_count; i++) {
+-      shared_view.property_bag.contexts.insert(contexts_ptr[i]);
++    for (uint32_t j = 0; j < counts.row_count; j++) {
++      if (!Read(stats_metadata, at, field)) {
++        return;
++      }
++      shared_view.row_entries.push_back(field);
+     }
+-
+-    for (uint32_t i = 0; i < property_bag_header_ptr->properties_count; i++) {
+-      shared_view.property_bag.properties.insert(properties_ptr[i]);
++    if (!ReadPropertyBag(stats_metadata, at, shared_view.property_bag)) {
++      return;
+     }
+ 
+-    const uint32_t xpbm_size = xpbm_head->size + sizeof(uint32_t);
+-
+-    shared_view_meta_table_entry_ptr =
+-        reinterpret_cast<const uint8_t*>(xpbm_head) + xpbm_size;
+-
+     shared_views.push_back(shared_view);
+   }
+ 
+-  const uint16_t tables_count =
+-      xe::load_and_swap<uint16_t>(shared_view_meta_table_entry_ptr);
+-
+-  const StatsViewTableEntry* stats_views_ptr =
+-      reinterpret_cast<const StatsViewTableEntry*>(
+-          shared_view_meta_table_entry_ptr + sizeof(uint16_t));
+-
+-  const auto views = std::vector<StatsViewTableEntry>(
+-      stats_views_ptr, stats_views_ptr + tables_count);
++  xe::be<uint16_t> tables_count;
++  if (!Read(stats_metadata, at, tables_count)) {
++    return;
++  }
+ 
+-  for (const auto& view : views) {
++  for (uint32_t i = 0; i < tables_count; i++) {
+     ViewTable view_table = {};
++    if (!Read(stats_metadata, at, view_table.view_entry)) {
++      return;
++    }
+ 
+     // What are kContextByProperty and kContextByContext views?
+-    assert_zero(static_cast<uint32_t>(GetViewType(view.flags)));
++    assert_zero(
++        static_cast<uint32_t>(GetViewType(view_table.view_entry.flags)));
+ 
+-    if (view.shared_index < shared_views.size()) {
+-      view_table.shared_view = shared_views.at(view.shared_index);
++    if (view_table.view_entry.shared_index < shared_views.size()) {
++      view_table.shared_view =
++          shared_views.at(view_table.view_entry.shared_index);
+     }
+ 
+-    view_table.view_entry = view;
+-
+     stats_views_.push_back(view_table);
+   }
+ }
+@@ -263,71 +297,22 @@ void SpaInfo::LoadPresenceModes() {
+     return;
+   }
+ 
+-  auto xrpt_head = reinterpret_cast<const XdbfSectionHeader*>(
+-      presence_modes_table->data.data());
+-  assert_true(xrpt_head->magic == kXdbfSignatureXrpt);
+-  assert_true(xrpt_head->version == 1);
+-
+-  auto xpbm_head_start_ptr = reinterpret_cast<const uint8_t*>(xrpt_head + 1);
+-
+-  auto xpbm_head =
+-      reinterpret_cast<const XdbfSectionHeader*>(xpbm_head_start_ptr);
+-
+-  assert_true(xpbm_head->magic == kXdbfSignatureXpbm);
+-  assert_true(xpbm_head->version == 1);
+-
+-  const PropertyBagEntry* property_bag_header_ptr =
+-      reinterpret_cast<const PropertyBagEntry*>(xpbm_head + 1);
+-
+-  auto contexts_ptr =
+-      reinterpret_cast<const xe::be<uint32_t>*>(property_bag_header_ptr + 1);
+-
+-  auto properties_ptr = reinterpret_cast<const xe::be<uint32_t>*>(
+-      contexts_ptr + property_bag_header_ptr->contexts_count);
+-
+-  for (uint32_t i = 0; i < property_bag_header_ptr->contexts_count; i++) {
+-    presence_.property_bag.contexts.insert(contexts_ptr[i]);
+-  }
+-
+-  for (uint32_t i = 0; i < property_bag_header_ptr->properties_count; i++) {
+-    presence_.property_bag.properties.insert(properties_ptr[i]);
++  size_t at = 0;
++  XdbfSectionHeader xrpt_head;
++  xe::be<uint16_t> presence_modes_count;
++  if (!Read(presence_modes_table, at, xrpt_head) ||
++      !ReadPropertyBag(presence_modes_table, at, presence_.property_bag) ||
++      !Read(presence_modes_table, at, presence_modes_count)) {
++    return;
+   }
+-
+-  xpbm_head_start_ptr += xpbm_head->size + sizeof(uint32_t);
+-
+-  const uint16_t presence_modes_count =
+-      xe::load_and_swap<uint16_t>(xpbm_head_start_ptr);
+-
+-  xpbm_head_start_ptr += sizeof(uint16_t);
++  assert_true(xrpt_head.magic == kXdbfSignatureXrpt);
++  assert_true(xrpt_head.version == 1);
+ 
+   for (size_t i = 0; i < presence_modes_count; i++) {
+     PropertyBag property_bag = {};
+-
+-    auto xpbm_head =
+-        reinterpret_cast<const XdbfSectionHeader*>(xpbm_head_start_ptr);
+-
+-    assert_true(xpbm_head->magic == kXdbfSignatureXpbm);
+-    assert_true(xpbm_head->version == 1);
+-
+-    const PropertyBagEntry* property_bag_header_ptr =
+-        reinterpret_cast<const PropertyBagEntry*>(xpbm_head + 1);
+-
+-    auto contexts_ptr =
+-        reinterpret_cast<const xe::be<uint32_t>*>(property_bag_header_ptr + 1);
+-
+-    auto properties_ptr = reinterpret_cast<const xe::be<uint32_t>*>(
+-        contexts_ptr + property_bag_header_ptr->contexts_count);
+-
+-    for (uint32_t i = 0; i < property_bag_header_ptr->contexts_count; i++) {
+-      property_bag.contexts.insert(contexts_ptr[i]);
++    if (!ReadPropertyBag(presence_modes_table, at, property_bag)) {
++      return;
+     }
+-
+-    for (uint32_t i = 0; i < property_bag_header_ptr->properties_count; i++) {
+-      property_bag.properties.insert(properties_ptr[i]);
+-    }
+-
+-    xpbm_head_start_ptr += xpbm_head->size + sizeof(uint32_t);
+-
+     presence_.presence_modes.push_back(property_bag);
+   }
+ }
+@@ -339,32 +324,14 @@ void SpaInfo::LoadMatchmaking() {
+     return;
+   }
+ 
+-  auto xrpt_head = reinterpret_cast<const XdbfSectionHeader*>(
+-      matchmaking_schema->data.data());
+-  assert_true(xrpt_head->magic == kXdbfSignatureXmat);
+-  assert_true(xrpt_head->version == 1);
+-
+-  auto xpbm_head = reinterpret_cast<const XdbfSectionHeader*>(xrpt_head + 1);
+-
+-  assert_true(xpbm_head->magic == kXdbfSignatureXpbm);
+-  assert_true(xpbm_head->version == 1);
+-
+-  const PropertyBagEntry* property_bag_header_ptr =
+-      reinterpret_cast<const PropertyBagEntry*>(xpbm_head + 1);
+-
+-  auto contexts_ptr =
+-      reinterpret_cast<const xe::be<uint32_t>*>(property_bag_header_ptr + 1);
+-
+-  auto properties_ptr = reinterpret_cast<const xe::be<uint32_t>*>(
+-      contexts_ptr + property_bag_header_ptr->contexts_count);
+-
+-  for (uint32_t i = 0; i < property_bag_header_ptr->contexts_count; i++) {
+-    matchmaking_.contexts.insert(contexts_ptr[i]);
+-  }
+-
+-  for (uint32_t i = 0; i < property_bag_header_ptr->properties_count; i++) {
+-    matchmaking_.properties.insert(properties_ptr[i]);
++  size_t at = 0;
++  XdbfSectionHeader xmat_head;
++  if (!Read(matchmaking_schema, at, xmat_head)) {
++    return;
+   }
++  assert_true(xmat_head.magic == kXdbfSignatureXmat);
++  assert_true(xmat_head.version == 1);
++  ReadPropertyBag(matchmaking_schema, at, matchmaking_);
+ }
+ 
+ const uint8_t* SpaInfo::ReadXLast(uint32_t& compressed_size,
+@@ -375,24 +342,25 @@ const uint8_t* SpaInfo::ReadXLast(uint32_t& compressed_size,
+     return nullptr;
+   }
+ 
+-  auto xlast_head =
+-      reinterpret_cast<const XdbfSectionHeader*>(xlast_table->data.data());
+-  assert_true(xlast_head->magic == kXdbfSignatureXsrc);
+-  assert_true(xlast_head->version == 1);
+-
+-  const uint8_t* ptr = xlast_table->data.data() + sizeof(XdbfSectionHeader);
+-
+-  const uint32_t filename_length =
+-      xe::byte_swap(*reinterpret_cast<const uint32_t*>(ptr));
+-  ptr += sizeof(uint32_t) + filename_length;
+-
+-  decompressed_size = xe::byte_swap(*reinterpret_cast<const uint32_t*>(ptr));
+-  ptr += sizeof(uint32_t);
+-
+-  compressed_size = xe::byte_swap(*reinterpret_cast<const uint32_t*>(ptr));
+-  ptr += sizeof(uint32_t);
++  size_t at = 0;
++  XdbfSectionHeader xlast_head;
++  xe::be<uint32_t> filename_length, decompressed, compressed;
++  if (!Read(xlast_table, at, xlast_head) ||
++      !Read(xlast_table, at, filename_length)) {
++    return nullptr;
++  }
++  assert_true(xlast_head.magic == kXdbfSignatureXsrc);
++  assert_true(xlast_head.version == 1);
++  at += filename_length;
++  if (!Read(xlast_table, at, decompressed) ||
++      !Read(xlast_table, at, compressed) ||
++      compressed > xlast_table->data.size() - at) {
++    return nullptr;
++  }
+ 
+-  return ptr;
++  decompressed_size = decompressed;
++  compressed_size = compressed;
++  return xlast_table->data.data() + at;
+ }
+ 
+ XLanguage SpaInfo::GetExistingLanguage(XLanguage language_to_check) const {
+@@ -409,7 +377,7 @@ std::span<const uint8_t> SpaInfo::title_icon() const {
+ XLanguage SpaInfo::default_language() const {
+   auto block =
+       GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXstc);
+-  if (!block) {
++  if (!block || block->data.size() < sizeof(XdbfXstc)) {
+     return XLanguage::kEnglish;
+   }
+ 
+@@ -453,7 +421,8 @@ std::string SpaInfo::title_name(XLanguage language) const {
+ void SpaInfo::LoadTitleInformation() {
+   auto section =
+       GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXthd);
+-  if (!section) {
++  if (!section || section->data.size() <
++                      sizeof(XdbfSectionHeader) + sizeof(TitleHeaderData)) {
+     return;
+   }
+ 
+diff --git a/src/xenia/kernel/xam/xdbf/spa_info.h b/src/xenia/kernel/xam/xdbf/spa_info.h
+index b7f44a451d..3baa888a0d 100644
+--- a/src/xenia/kernel/xam/xdbf/spa_info.h
++++ b/src/xenia/kernel/xam/xdbf/spa_info.h
+@@ -322,7 +322,7 @@ class SpaInfo : public XdbfFile {
+   // Base info. There should be comparator between different SpaInfos and entry
+   // with newer data should replace old one. Such situation can happen when game
+   // adds achievements and so on with DLC.
+-  TitleHeaderData title_header_;
++  TitleHeaderData title_header_ = {};
+ 
+   // SPA is Read-Only so it's reasonable to make it readonly.
+   std::vector<const AchievementTableEntry*> achievements_;
 diff --git a/src/xenia/kernel/xam/xdbf/xdbf_io.cc b/src/xenia/kernel/xam/xdbf/xdbf_io.cc
-index ff5f8c33ac..a922d1fcaf 100644
+index ff5f8c33ac..aff7e9a451 100644
 --- a/src/xenia/kernel/xam/xdbf/xdbf_io.cc
 +++ b/src/xenia/kernel/xam/xdbf/xdbf_io.cc
 @@ -9,6 +9,8 @@
@@ -484,7 +1093,7 @@ index ff5f8c33ac..a922d1fcaf 100644
  namespace xe {
  namespace kernel {
  namespace xam {
-@@ -26,13 +28,26 @@ XdbfFile::XdbfFile(const std::span<const uint8_t> buffer) {
+@@ -26,14 +28,28 @@ XdbfFile::XdbfFile(const std::span<const uint8_t> buffer) {
  
    ptr += sizeof(XdbfHeader);
  
@@ -507,12 +1116,15 @@ index ff5f8c33ac..a922d1fcaf 100644
                              (sizeof(XdbfFileLoc) * header_.free_count);
  
 -  LoadEntries(reinterpret_cast<const XdbfEntry*>(ptr), data_ptr);
+-  LoadFreeEntries(free_ptr);
 +  LoadEntries(reinterpret_cast<const XdbfEntry*>(ptr), data_ptr,
 +              size_t(buffer.data() + buffer.size() - data_ptr));
-   LoadFreeEntries(free_ptr);
++  LoadFreeEntries(free_ptr,
++                  size_t(buffer.data() + buffer.size() - data_ptr));
  }
  
-@@ -52,14 +67,19 @@ uint32_t XdbfFile::CalculateEntriesSize() const {
+ bool XdbfFile::LoadHeader(const XdbfHeader* header) {
+@@ -52,21 +68,52 @@ uint32_t XdbfFile::CalculateEntriesSize() const {
  }
  
  void XdbfFile::LoadEntries(const XdbfEntry* table_of_content,
@@ -533,21 +1145,57 @@ index ff5f8c33ac..a922d1fcaf 100644
 +  header_.entry_used = uint32_t(entries_.size());
  }
  
- void XdbfFile::LoadFreeEntries(const XdbfFileLoc* free_entries) {
+-void XdbfFile::LoadFreeEntries(const XdbfFileLoc* free_entries) {
++void XdbfFile::LoadFreeEntries(const XdbfFileLoc* free_entries,
++                               size_t data_size) {
++  if (!header_.free_count) {
++    return;
++  }
+   for (uint32_t i = 0; i < header_.free_used; i++) {
+     free_entries_.push_back(*free_entries);
+     free_entries++;
+   }
++
++  // The last one is where the data ends, which is relied on when entries are
++  // added and written, so it can't be before the end of any of them.
++  uint64_t end = 0;
++  for (const Entry& entry : entries_) {
++    end = std::max(end, uint64_t(entry.info.offset) + entry.info.size);
++  }
++  if (free_entries_.empty()) {
++    free_entries_.emplace_back();
++    free_entries_.back().offset = uint32_t(end);
++  } else if (free_entries_.back().offset < end ||
++             free_entries_.back().offset > data_size) {
++    free_entries_.back().offset = uint32_t(end);
++  }
++  XdbfFileLoc last = free_entries_.back();
++  last.size = 0xFFFFFFFF - last.offset;
++  free_entries_.pop_back();
++  std::erase_if(free_entries_, [&last](const XdbfFileLoc& entry) {
++    return uint64_t(entry.offset) + entry.size > last.offset;
++  });
++  free_entries_.push_back(last);
++  header_.free_used = uint32_t(free_entries_.size());
+ }
+ 
+ Entry* XdbfFile::GetEntry(uint16_t section, uint64_t id) {
 diff --git a/src/xenia/kernel/xam/xdbf/xdbf_io.h b/src/xenia/kernel/xam/xdbf/xdbf_io.h
-index 9a4b2ee2e2..fd05ba9102 100644
+index 9a4b2ee2e2..2eb0f9ebe0 100644
 --- a/src/xenia/kernel/xam/xdbf/xdbf_io.h
 +++ b/src/xenia/kernel/xam/xdbf/xdbf_io.h
-@@ -187,7 +187,8 @@ class XdbfFile {
+@@ -187,8 +187,9 @@ class XdbfFile {
  
   private:
    bool LoadHeader(const XdbfHeader* header);
 -  void LoadEntries(const XdbfEntry* table_of_content, const uint8_t* data_ptr);
+-  void LoadFreeEntries(const XdbfFileLoc* free_entries);
 +  void LoadEntries(const XdbfEntry* table_of_content, const uint8_t* data_ptr,
 +                   size_t data_size);
-   void LoadFreeEntries(const XdbfFileLoc* free_entries);
++  void LoadFreeEntries(const XdbfFileLoc* free_entries, size_t data_size);
  };
  
+ struct X_STRB_HEADER {
 diff --git a/src/xenia/vfs/devices/disc_image_device.cc b/src/xenia/vfs/devices/disc_image_device.cc
 index 4d9b88d94f..eb20c4b115 100644
 --- a/src/xenia/vfs/devices/disc_image_device.cc
@@ -834,6 +1482,22 @@ index 962e125df5..08aa3ee378 100644
  }
  
  }  // namespace vfs
+diff --git a/src/xenia/vfs/virtual_file_system.cc b/src/xenia/vfs/virtual_file_system.cc
+index 605fe24151..7983dfa8f0 100644
+--- a/src/xenia/vfs/virtual_file_system.cc
++++ b/src/xenia/vfs/virtual_file_system.cc
+@@ -510,6 +510,11 @@ X_STATUS VirtualFileSystem::ExtractContentFile(
+ 
+   if (entry->can_map()) {
+     auto map = entry->OpenMapped(xe::MappedMemory::Mode::kRead);
++    if (!map) {
++      fclose(file);
++      in_file->Destroy();
++      return X_STATUS_END_OF_FILE;
++    }
+ 
+     size_t remaining_size = map->size();
+     size_t offset = 0;
 diff --git a/src/xenia/vfs/xex_metadata.cc b/src/xenia/vfs/xex_metadata.cc
 index 63e383082a..83f099f728 100644
 --- a/src/xenia/vfs/xex_metadata.cc
