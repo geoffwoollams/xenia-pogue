@@ -110,30 +110,6 @@ index e0a6630214..02a800f6d7 100644
  }
  
  bool SetProcessPriorityClass(const uint32_t priority_class) { return true; }
-diff --git a/src/xenia/cpu/xex_module.cc b/src/xenia/cpu/xex_module.cc
-index 9ac0b45990..c620ad8578 100644
---- a/src/xenia/cpu/xex_module.cc
-+++ b/src/xenia/cpu/xex_module.cc
-@@ -53,8 +53,6 @@ DEFINE_bool(
-     "CPU");
- UPDATE_from_bool(enable_early_precompilation, 2026, 9, 14, 13, false);
- 
--DECLARE_bool(allow_plugins);
--
- static constexpr uint8_t xe_xex1_retail_key[16] = {
-     0xA2, 0x6C, 0x10, 0xF7, 0x1F, 0xD9, 0x35, 0xE9,
-     0x8B, 0x99, 0x92, 0x2C, 0xE9, 0x32, 0x15, 0x72};
-@@ -1278,9 +1276,7 @@ bool XexModule::LoadContinue() {
-     }
-   }
- 
--  // Plugins need writable code segments to patch the game in place.
--  const bool writable_code_segments =
--      cvars::writable_code_segments || cvars::allow_plugins;
-+  const bool writable_code_segments = cvars::writable_code_segments;
- 
-   // Setup memory protection.
-   for (uint32_t i = 0, page = 0; i < sec_header->page_descriptor_count; i++) {
 diff --git a/src/xenia/emulator.cc b/src/xenia/emulator.cc
 index 6cfca1e622..e4d730cc9c 100644
 --- a/src/xenia/emulator.cc

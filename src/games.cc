@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -69,7 +70,7 @@ std::string Magic(const fs::path& path) {
   return std::string(magic, size_t(file.gcount()));
 }
 
-std::optional<Disc> ReadFile(const fs::path& path) {
+std::optional<Disc> ReadFile(const fs::path& path) try {
   const std::string extension = Lower(path.extension().string());
   if (extension == ".xex") {
     if (const auto xex = xe::vfs::ExtractXexMetadata(path)) {
@@ -108,6 +109,9 @@ std::optional<Disc> ReadFile(const fs::path& path) {
     return Disc{path,  package->title_id, package->media_id, package->disc_number, package->disc_count,
                 name, package->icon_data};
   }
+  return {};
+} catch (const std::exception&) {
+  // A damaged one, which mustn't keep the others from being found
   return {};
 }
 

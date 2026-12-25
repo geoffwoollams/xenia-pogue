@@ -139,6 +139,8 @@ for value in Abcdefghijklmnop "2 players" "Two  spaces" Zoë; do
 done
 "$bin/xenia-pogue" settings | python3 -c 'import json, sys
 assert {s["name"] for s in json.load(sys.stdin)} == {"system_link", "lan_peers", "only_players", "player_name"}' || bad "the settings"
+mkdir "$work/files"
+"$bin/xenia-pogue-files-test" "$work/files" || bad "damaged files"
 tests/players.py "$bin"; status=$?
 if [ $status = 77 ]; then echo "(not tried: a player each, which needs a C compiler and user namespaces)"
 elif [ $status != 0 ]; then bad "a player each"; fi
