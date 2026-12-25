@@ -27,6 +27,7 @@ save 09-system-link.patch 'src/xenia/net/*.cc' 'src/xenia/net/*.h'
 save 10-framebuffers.patch src/xenia/gpu/vulkan/vulkan_render_target_cache.cc src/xenia/gpu/vulkan/vulkan_render_target_cache.h
 save 12-damaged-files.patch src/xenia/base/mapped_memory.h src/xenia/cpu/lzx.cc src/xenia/cpu/xex_module.cc src/xenia/cpu/xex_module.h src/xenia/gpu/shader_storage.h src/xenia/kernel/user_module.cc src/xenia/kernel/util src/xenia/kernel/xam/xdbf src/xenia/kernel/xam/user_profile.cc src/xenia/vfs
 save 13-index-upload.patch src/xenia/gpu/vulkan/vulkan_primitive_processor.cc
+save 14-devices.patch third_party/SDL3/src/core/linux/SDL_udev.c
 # nothing left out
 left=$(comm -23 <(changes --name-only | sort) <(sed -n 's|^diff --git a/.* b/||p' patches/*.patch | sort))
 [ -z "$left" ] || { echo "in no patch: $left" >&2; exit 1; }
