@@ -4,7 +4,7 @@
 //   once NUMBER [LIST]          one console that waits for a broadcast, or with LIST one that sends a single one
 //   named NUMBER NAME PLAYERS SECONDS   one console with a player's name, that starts as a game does and says what its players
 //                               are called at the end
-//   ask ADDRESS                 greets a console there and doesn't answer it
+//   ask ADDRESS                 greets a console there and only answers what it asks everyone, not what it asks this address
 
 #include <algorithm>
 #include <chrono>
@@ -314,31 +314,45 @@ int Named(uint8_t number, const char* name, int players, int seconds) {
   return told != called() || Ports().empty();
 }
 
-// Who doesn't answer gets nothing but a greeting or two, whatever the console broadcasts
+// Who doesn't answer what is asked at its own address gets nothing but greetings, whatever the console broadcasts
 int Ask(const char* address) {
   asio::io_context io;
-  udp::socket socket(io, udp::v4());
+  // (a port that the console greets)
+  udp::socket socket(io, udp::endpoint(udp::v4(), kPort + 12));
   Bytes ask = Datagram(Frame({255, 255, 255, 255, 255, 255}, {0, 0x22, 0x48, 9, 9, 99}, {}));
   ask[16] = 0x88;
   ask[17] = 0xB5;
   ask.insert(ask.end(), {1, 'a', 's', 'k', '!'});
   int greetings = 0, others = 0;
+  Bytes answer;
   socket.non_blocking(true);
   for (int i = 0; i < 120; ++i) {
     asio::error_code ec;
     if (i % 10 == 0) {
       socket.send_to(asio::buffer(ask), {asio::ip::make_address_v4(address), kPort}, 0, ec);
+      if (!answer.empty()) {
+        socket.send_to(asio::buffer(answer), {asio::ip::make_address_v4(address), kPort}, 0, ec);
+      }
     }
     Bytes got(2000);
     udp::endpoint from;
     size_t size;
     while (size = socket.receive_from(asio::buffer(got), from, 0, ec), !ec) {
-      ++(size == ask.size() && got[16] == 0x88 ? greetings : others);
+      const bool greeting = size == ask.size() && got[16] == 0x88;
+      ++(greeting ? greetings : others);
+      if (greeting && got[4] == 0xFF && got[18] == 1) {
+        answer = ask;
+        answer[18] = 2;
+        std::copy_n(got.begin() + 19, 4, answer.begin() + 19);
+      }
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(25));
   }
   std::printf("who doesn't answer got %d greetings, %d others\n", greetings, others);
-  return !(greetings >= 2 && greetings <= 24 && !others);
+  if (answer.empty()) {
+    std::puts("it asked nobody");
+  }
+  return !(greetings >= 2 && greetings <= 60 && !others && !answer.empty());
 }
 
 }  // namespace
