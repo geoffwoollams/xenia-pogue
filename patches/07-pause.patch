@@ -1,3 +1,18 @@
+diff --git a/src/xenia/apu/audio_system.cc b/src/xenia/apu/audio_system.cc
+index 38d86d832d..859615243a 100644
+--- a/src/xenia/apu/audio_system.cc
++++ b/src/xenia/apu/audio_system.cc
+@@ -120,6 +120,10 @@ void AudioSystem::WorkerThreadMain() {
+   // the semaphore only to count the frames the host has finished. Pumps due
+   // while the host queue is full are skipped.
+   while (worker_running_) {
++    if (Clock::IsGuestPaused()) {
++      Clock::WaitWhileGuestPaused();
++      continue;
++    }
+     const uint64_t now = query_now_us();
+ 
+     size_t client_index = kMaximumClientCount;
 diff --git a/src/xenia/apu/sdl/sdl_audio_driver.cc b/src/xenia/apu/sdl/sdl_audio_driver.cc
 index bd989d061e..ffe48f71b6 100644
 --- a/src/xenia/apu/sdl/sdl_audio_driver.cc
@@ -92,7 +107,7 @@ index ecfe44284e..f39a083341 100644
    // and scaling.
    static uint64_t QueryGuestTickCount();
 diff --git a/src/xenia/gpu/graphics_system.cc b/src/xenia/gpu/graphics_system.cc
-index 321c58f1bc..bd2b8f41e0 100644
+index 321c58f1bc..7990dbbf4a 100644
 --- a/src/xenia/gpu/graphics_system.cc
 +++ b/src/xenia/gpu/graphics_system.cc
 @@ -203,6 +203,10 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
@@ -100,7 +115,7 @@ index 321c58f1bc..bd2b8f41e0 100644
                  continue;
                }
 +              if (Clock::IsGuestPaused()) {
-+                xe::threading::Sleep(std::chrono::milliseconds(5));
++                Clock::WaitWhileGuestPaused();
 +                continue;
 +              }
  
