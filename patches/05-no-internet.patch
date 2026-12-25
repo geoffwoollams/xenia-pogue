@@ -50,10 +50,40 @@ index 55b19cee84..b244c0624c 100644
          started = true;
        }
 diff --git a/src/xenia/kernel/xam/xam_net.cc b/src/xenia/kernel/xam/xam_net.cc
-index 9473437c2c..554483ce73 100644
+index 9473437c2c..d62a3fc0ea 100644
 --- a/src/xenia/kernel/xam/xam_net.cc
 +++ b/src/xenia/kernel/xam/xam_net.cc
-@@ -928,51 +928,13 @@ dword_result_t NetDll_XnpEthernetInterceptXmit_entry(dword_t caller,
+@@ -508,18 +508,19 @@ dword_result_t NetDll_WSASendTo_entry(
+   // Our sockets implementation doesn't support multiple buffers, so we need
+   // to combine the buffers the game has given us!
+   std::vector<uint8_t> combined_buffer_mem;
+-  uint32_t combined_buffer_size = 0;
+-  uint32_t combined_buffer_offset = 0;
+   for (uint32_t i = 0; i < num_buffers; i++) {
+-    combined_buffer_size += buffers[i].len;
+-    combined_buffer_mem.resize(combined_buffer_size);
+-    uint8_t* combined_buffer = combined_buffer_mem.data();
+-
+-    std::memcpy(combined_buffer + combined_buffer_offset,
+-                kernel_memory()->TranslateVirtual(buffers[i].buf_ptr),
+-                buffers[i].len);
+-    combined_buffer_offset += buffers[i].len;
++    // Read once, as the title can change it meanwhile.
++    const uint32_t length = buffers[i].len;
++    const size_t offset = combined_buffer_mem.size();
++    if (length > INT32_MAX - offset) {
++      XThread::SetLastError(uint32_t(X_WSAError::X_WSAEMSGSIZE));
++      return -1;
++    }
++    combined_buffer_mem.resize(offset + length);
++    std::memcpy(combined_buffer_mem.data() + offset,
++                kernel_memory()->TranslateVirtual(buffers[i].buf_ptr), length);
+   }
++  const uint32_t combined_buffer_size = uint32_t(combined_buffer_mem.size());
+ 
+   // A NULL destination sends to the connected peer.
+   N_XSOCKADDR_IN native_to;
+@@ -928,51 +929,13 @@ dword_result_t NetDll_XnpEthernetInterceptXmit_entry(dword_t caller,
  }
  DECLARE_XAM_EXPORT1(NetDll_XnpEthernetInterceptXmit, kNetworking, kImplemented);
  
