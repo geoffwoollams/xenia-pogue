@@ -162,6 +162,21 @@ index 321c58f1bc..7990dbbf4a 100644
  
                // Read guest_display_refresh_cap cvar each frame to allow
                // runtime changes
+diff --git a/src/xenia/gpu/pm4_command_processor_implement.h b/src/xenia/gpu/pm4_command_processor_implement.h
+index 993114a4ce..b189cdcd6d 100644
+--- a/src/xenia/gpu/pm4_command_processor_implement.h
++++ b/src/xenia/gpu/pm4_command_processor_implement.h
+@@ -1024,6 +1024,10 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
+         PrepareForWait();
+         if (cvars::guest_display_refresh_cap) {
+           int64_t wait_ns = int64_t(wait / 0x100) * 1000000;
++          if (Clock::IsGuestPaused()) {
++            // Mostly for a vblank, and the first one after the pause ends it.
++            wait_ns = std::max(wait_ns, int64_t(20000000));
++          }
+           // The guest may write what is polled once a held-back signal is
+           // performed so the wait is for the submission the signal is held
+           // for. Without one the guest's vblank callback may write what is
 diff --git a/src/xenia/kernel/guest_scheduler.cc b/src/xenia/kernel/guest_scheduler.cc
 index f7d26387cf..56c068fa90 100644
 --- a/src/xenia/kernel/guest_scheduler.cc
