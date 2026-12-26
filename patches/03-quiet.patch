@@ -13,6 +13,70 @@ index 9b09448ad0..9f88193bd7 100644
    if (xe::BeginConsoleOutput()) {
      std::cout << text << std::endl;
      xe::EndConsoleOutput();
+diff --git a/src/xenia/base/filesystem.cc b/src/xenia/base/filesystem.cc
+index fa9c85686b..c258f97c02 100644
+--- a/src/xenia/base/filesystem.cc
++++ b/src/xenia/base/filesystem.cc
+@@ -12,6 +12,9 @@
+ #include <algorithm>
+ #include <fstream>
+ #include <ios>
++#include <random>
++#include <string>
++#include <system_error>
+ #include <utility>
+ 
+ #include "xenia/base/string_util.h"
+@@ -46,6 +49,31 @@ bool WriteAllBytes(const std::filesystem::path& path,
+   return !f.fail();
+ }
+ 
++bool ReplaceFile(const std::filesystem::path& path,
++                 std::span<const uint8_t> header,
++                 std::span<const uint8_t> data) {
++  // A name nobody else writes to at the same time.
++  std::filesystem::path unfinished = path;
++  unfinished += "." + std::to_string(std::random_device()()) + ".new";
++  std::error_code ec;
++  {
++    std::ofstream f(unfinished, std::ios::binary | std::ios::trunc);
++    f.write(reinterpret_cast<const char*>(header.data()),
++            std::streamsize(header.size()));
++    f.write(reinterpret_cast<const char*>(data.data()),
++            std::streamsize(data.size()));
++    f.close();
++    if (!f.fail()) {
++      std::filesystem::rename(unfinished, path, ec);
++      if (!ec) {
++        return true;
++      }
++    }
++  }
++  std::filesystem::remove(unfinished, ec);
++  return false;
++}
++
+ std::filesystem::path FindChildIgnoringCase(const std::filesystem::path& parent,
+                                             const std::string_view name) {
+   std::error_code ec;
+diff --git a/src/xenia/base/filesystem.h b/src/xenia/base/filesystem.h
+index 493c8bfc6c..444c5bdcb7 100644
+--- a/src/xenia/base/filesystem.h
++++ b/src/xenia/base/filesystem.h
+@@ -69,6 +69,13 @@ std::vector<uint8_t> ReadAllBytes(const std::filesystem::path& path);
+ bool WriteAllBytes(const std::filesystem::path& path,
+                    std::span<const uint8_t> data);
+ 
++// As WriteAllBytes with |header| before |data|, but the file at the given path
++// stays as it is until the new one is complete. Safe from several threads and
++// programs at once, of which the last wins.
++bool ReplaceFile(const std::filesystem::path& path,
++                 std::span<const uint8_t> header,
++                 std::span<const uint8_t> data);
++
+ // The child of |parent| named |name| ignoring case, empty if there's none.
+ std::filesystem::path FindChildIgnoringCase(const std::filesystem::path& parent,
+                                             const std::string_view name);
 diff --git a/src/xenia/base/logging.cc b/src/xenia/base/logging.cc
 index 604d41c973..a1b920cd05 100644
 --- a/src/xenia/base/logging.cc
@@ -516,6 +580,19 @@ index f62272e925..aaae3d5806 100644
    application_info.applicationVersion = 1;
    application_info.pEngineName = nullptr;
    application_info.engineVersion = 0;
+diff --git a/src/xenia/ui/vulkan/vulkan_presenter.cc b/src/xenia/ui/vulkan/vulkan_presenter.cc
+index 1134dccd71..3551f4b2bf 100644
+--- a/src/xenia/ui/vulkan/vulkan_presenter.cc
++++ b/src/xenia/ui/vulkan/vulkan_presenter.cc
+@@ -1111,7 +1111,7 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
+ #endif
+   VkSurfaceFormatKHR image_format;
+   if (surface_formats.empty() ||
+-      (surface_formats.size() == 1 ||
++      (surface_formats.size() == 1 &&
+        surface_formats[0].format == VK_FORMAT_UNDEFINED)) {
+     // Can choose any format if the implementation specifies only UNDEFINED.
+     image_format.format = kFormat8888Primary;
 diff --git a/src/xenia/ui/vulkan/vulkan_provider.cc b/src/xenia/ui/vulkan/vulkan_provider.cc
 index 6b47ccce03..a5903876b9 100644
 --- a/src/xenia/ui/vulkan/vulkan_provider.cc

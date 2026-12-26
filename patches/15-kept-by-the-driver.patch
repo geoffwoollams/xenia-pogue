@@ -1,0 +1,330 @@
+diff --git a/src/xenia/gpu/command_processor.h b/src/xenia/gpu/command_processor.h
+index 3fa84fa810..4117133010 100644
+--- a/src/xenia/gpu/command_processor.h
++++ b/src/xenia/gpu/command_processor.h
+@@ -201,6 +201,10 @@ class CommandProcessor {
+       const std::filesystem::path& cache_root, uint32_t title_id, bool blocking,
+       std::function<void()> completion_callback = nullptr);
+ 
++  // Keeps what the driver has compiled for the next start. From any thread that
++  // knows the graphics system to be there.
++  virtual void SaveDriverCache() {}
++
+   void RequestFrameTrace(const std::filesystem::path& root_path);
+   // Sets the frame numbers to capture as frame traces, counted by the swaps
+   // before them. Must be called before Initialize.
+diff --git a/src/xenia/gpu/vulkan/vulkan_command_processor.h b/src/xenia/gpu/vulkan/vulkan_command_processor.h
+index 0630e8970b..b2d5bd9813 100644
+--- a/src/xenia/gpu/vulkan/vulkan_command_processor.h
++++ b/src/xenia/gpu/vulkan/vulkan_command_processor.h
+@@ -181,6 +181,8 @@ class VulkanCommandProcessor final : public CommandProcessor {
+       const std::filesystem::path& cache_root, uint32_t title_id, bool blocking,
+       std::function<void()> completion_callback = nullptr) override;
+ 
++  void SaveDriverCache() override;
++
+   void RestoreEdramSnapshot(const void* snapshot, size_t size_bytes) override;
+ 
+   void PollCompletedSubmission() override;
+diff --git a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
+index a3abff97ff..b571f9db2f 100644
+--- a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
++++ b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
+@@ -13,6 +13,9 @@
+ #include <cstdint>
+ #include <cstring>
+ #include <set>
++#include <span>
++#include <string>
++#include <system_error>
+ 
+ #include "third_party/fmt/include/fmt/format.h"
+ #include "xenia/base/assert.h"
+@@ -400,6 +403,15 @@ void VulkanPipelineCache::Shutdown() {
+   pipelines_.clear();
+ 
+   // Destroy the pipeline cache.
++  if (driver_cache_thread_.joinable()) {
++    {
++      std::lock_guard<std::mutex> lock(driver_cache_thread_mutex_);
++      driver_cache_thread_stop_ = true;
++    }
++    driver_cache_thread_wake_.notify_one();
++    driver_cache_thread_.join();
++    driver_cache_thread_stop_ = false;
++  }
+   if (vk_pipeline_cache_ != VK_NULL_HANDLE) {
+     dfn.vkDestroyPipelineCache(device, vk_pipeline_cache_, nullptr);
+     vk_pipeline_cache_ = VK_NULL_HANDLE;
+@@ -2557,6 +2569,11 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
+   VkPipeline pipeline;
+   VkResult result = dfn.vkCreateGraphicsPipelines(
+       device, vk_pipeline_cache_, 1, &pipeline_create_info, nullptr, &pipeline);
++  if (result == VK_SUCCESS && !driver_cache_unsaved_.fetch_add(1)) {
++    // Under the lock, so that it isn't between looking and waiting.
++    { std::lock_guard<std::mutex> lock(driver_cache_thread_mutex_); }
++    driver_cache_thread_wake_.notify_one();
++  }
+   if (result == VK_SUCCESS && profile) {
+     // Driver SPIR-V->ISA compile + link time.
+     XELOGI(
+@@ -2706,6 +2723,52 @@ void VulkanPipelineCache::ProcessDeferredDestructions() {
+   }
+ }
+ 
++// What is before the driver's data in its file. A driver isn't bound to notice
++// data that was cut off or changed.
++struct DriverCacheHeader {
++  uint32_t magic = 0x43565058;  // XPVC
++  uint32_t version = 1;
++  uint64_t hash = 0;
++};
++
++static std::span<const uint8_t> DriverCacheData(
++    std::span<const uint8_t> file) {
++  DriverCacheHeader header;
++  const DriverCacheHeader expected;
++  if (file.size() <= sizeof(header)) {
++    return {};
++  }
++  std::memcpy(&header, file.data(), sizeof(header));
++  const auto data = file.subspan(sizeof(header));
++  if (header.magic != expected.magic || header.version != expected.version ||
++      header.hash != XXH3_64bits(data.data(), data.size())) {
++    return {};
++  }
++  return data;
++}
++
++// Those of a process that ended while it was saving. A younger one may be
++// another process's that runs now.
++static void RemoveUnfinishedDriverCaches(const std::filesystem::path& path) {
++  const std::string start = xe::path_to_utf8(path.filename()) + ".";
++  std::error_code ec;
++  std::vector<std::filesystem::path> unfinished;
++  for (std::filesystem::directory_iterator it(path.parent_path(), ec), end;
++       !ec && it != end; it.increment(ec)) {
++    const std::string name = xe::path_to_utf8(it->path().filename());
++    std::error_code time_ec;
++    const auto time = it->last_write_time(time_ec);
++    if (name.starts_with(start) && name.ends_with(".new") && !time_ec &&
++        std::filesystem::file_time_type::clock::now() - time >
++            std::chrono::hours(1)) {
++      unfinished.push_back(it->path());
++    }
++  }
++  for (const auto& each : unfinished) {
++    std::filesystem::remove(each, ec);
++  }
++}
++
+ void VulkanPipelineCache::InitializeShaderStorage(
+     const std::filesystem::path& cache_root, uint32_t title_id, bool blocking,
+     std::function<void()> completion_callback) {
+@@ -2749,9 +2812,11 @@ void VulkanPipelineCache::InitializeShaderStorage(
+     std::error_code ec;
+     std::filesystem::create_directories(shader_storage_local_root, ec);
+   }
++  std::unique_lock<std::mutex> driver_cache_lock(driver_cache_mutex_);
+   vk_pipeline_cache_path_ =
+       shader_storage_local_root /
+       fmt::format("{:08X}.vk.bin", shader_storage_title_id_);
++  RemoveUnfinishedDriverCaches(vk_pipeline_cache_path_);
+ 
+   const ui::vulkan::VulkanDevice* const vulkan_device =
+       command_processor_.GetVulkanDevice();
+@@ -2759,20 +2824,18 @@ void VulkanPipelineCache::InitializeShaderStorage(
+   const VkDevice device = vulkan_device->device();
+ 
+   // Try to load existing VkPipelineCache data.
+-  std::vector<uint8_t> pipeline_cache_data;
+-  if (FILE* cache_file =
+-          xe::filesystem::OpenFile(vk_pipeline_cache_path_, "rb")) {
+-    xe::filesystem::Seek(cache_file, 0, SEEK_END);
+-    int64_t cache_size = xe::filesystem::Tell(cache_file);
+-    if (cache_size > 0) {
+-      pipeline_cache_data.resize(size_t(cache_size));
+-      xe::filesystem::Seek(cache_file, 0, SEEK_SET);
+-      pipeline_cache_data.resize(fread(pipeline_cache_data.data(), 1,
+-                                       pipeline_cache_data.size(), cache_file));
+-    }
+-    fclose(cache_file);
++  std::vector<uint8_t> pipeline_cache_file =
++      xe::filesystem::ReadAllBytes(vk_pipeline_cache_path_);
++  std::span<const uint8_t> pipeline_cache_data =
++      DriverCacheData(pipeline_cache_file);
++  driver_cache_hash_ = 0;
++  if (!pipeline_cache_data.empty()) {
++    driver_cache_hash_ =
++        XXH3_64bits(pipeline_cache_data.data(), pipeline_cache_data.size());
+     XELOGI("Loaded {} bytes of VkPipelineCache data",
+            pipeline_cache_data.size());
++  } else if (!pipeline_cache_file.empty()) {
++    XELOGW("The stored VkPipelineCache data is damaged, starting without it");
+   }
+ 
+   // Recreate the VkPipelineCache with the loaded data.
+@@ -2797,6 +2860,10 @@ void VulkanPipelineCache::InitializeShaderStorage(
+     dfn.vkCreatePipelineCache(device, &pipeline_cache_create_info, nullptr,
+                               &vk_pipeline_cache_);
+   }
++  driver_cache_lock.unlock();
++  if (!driver_cache_thread_.joinable()) {
++    driver_cache_thread_ = std::thread([this] { DriverCacheThread(); });
++  }
+ 
+   if (ReplayStoredPipelines(
+           pipeline_stored_descriptions,
+@@ -2942,32 +3009,80 @@ const char* VulkanPipelineCache::QueueStoredPipeline(
+   return nullptr;
+ }
+ 
+-void VulkanPipelineCache::ShutdownShaderStorage() {
+-  // Save VkPipelineCache to disk before shutting down storage.
+-  if (vk_pipeline_cache_ != VK_NULL_HANDLE &&
+-      !vk_pipeline_cache_path_.empty()) {
+-    const ui::vulkan::VulkanDevice* const vulkan_device =
+-        command_processor_.GetVulkanDevice();
+-    const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
+-    const VkDevice device = vulkan_device->device();
+-
+-    size_t cache_size = 0;
+-    if (dfn.vkGetPipelineCacheData(device, vk_pipeline_cache_, &cache_size,
+-                                   nullptr) == VK_SUCCESS &&
+-        cache_size > 0) {
+-      std::vector<uint8_t> cache_data(cache_size);
+-      if (dfn.vkGetPipelineCacheData(device, vk_pipeline_cache_, &cache_size,
+-                                     cache_data.data()) == VK_SUCCESS) {
+-        if (FILE* cache_file =
+-                xe::filesystem::OpenFile(vk_pipeline_cache_path_, "wb")) {
+-          fwrite(cache_data.data(), 1, cache_size, cache_file);
+-          fclose(cache_file);
+-          XELOGI("Saved {} bytes of VkPipelineCache data", cache_size);
+-        }
++void VulkanPipelineCache::SaveDriverCache() {
++  std::lock_guard<std::mutex> lock(driver_cache_mutex_);
++  if (vk_pipeline_cache_ == VK_NULL_HANDLE || vk_pipeline_cache_path_.empty() ||
++      !driver_cache_unsaved_.exchange(0)) {
++    return;
++  }
++  const ui::vulkan::VulkanDevice* const vulkan_device =
++      command_processor_.GetVulkanDevice();
++  const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
++  const VkDevice device = vulkan_device->device();
++  size_t size = 0;
++  if (dfn.vkGetPipelineCacheData(device, vk_pipeline_cache_, &size, nullptr) !=
++          VK_SUCCESS ||
++      !size) {
++    return;
++  }
++  std::vector<uint8_t> data(size);
++  // VK_INCOMPLETE if it has grown since, and what there is of it is sound.
++  const VkResult result = dfn.vkGetPipelineCacheData(device, vk_pipeline_cache_,
++                                                     &size, data.data());
++  if ((result != VK_SUCCESS && result != VK_INCOMPLETE) || !size) {
++    return;
++  }
++  data.resize(size);
++  DriverCacheHeader header;
++  header.hash = XXH3_64bits(data.data(), data.size());
++  if (header.hash == driver_cache_hash_) {
++    return;
++  }
++  if (!xe::filesystem::ReplaceFile(
++          vk_pipeline_cache_path_,
++          {reinterpret_cast<const uint8_t*>(&header), sizeof(header)}, data)) {
++    XELOGW("The VkPipelineCache data could not be saved");
++    return;
++  }
++  driver_cache_hash_ = header.hash;
++  XELOGI("Saved {} bytes of VkPipelineCache data", data.size());
++}
++
++void VulkanPipelineCache::DriverCacheThread() {
++  xe::threading::set_name("Driver Cache");
++  constexpr auto kQuiet = std::chrono::seconds(10);
++  // Saving again and again while new ones keep coming would write the whole
++  // file each time.
++  constexpr auto kBetweenSaves = std::chrono::seconds(60);
++  std::unique_lock<std::mutex> lock(driver_cache_thread_mutex_);
++  const auto stopped = [this] { return driver_cache_thread_stop_; };
++  while (true) {
++    driver_cache_thread_wake_.wait(lock, [this] {
++      return driver_cache_thread_stop_ || driver_cache_unsaved_.load();
++    });
++    uint32_t before;
++    do {
++      before = driver_cache_unsaved_.load();
++      if (driver_cache_thread_wake_.wait_for(lock, kQuiet, stopped)) {
++        return;
+       }
++    } while (before != driver_cache_unsaved_.load());
++    lock.unlock();
++    SaveDriverCache();
++    lock.lock();
++    if (driver_cache_thread_wake_.wait_for(lock, kBetweenSaves, stopped)) {
++      return;
+     }
+   }
+-  vk_pipeline_cache_path_.clear();
++}
++
++void VulkanPipelineCache::ShutdownShaderStorage() {
++  // Save VkPipelineCache to disk before shutting down storage.
++  SaveDriverCache();
++  {
++    std::lock_guard<std::mutex> lock(driver_cache_mutex_);
++    vk_pipeline_cache_path_.clear();
++  }
+ 
+   // Shut down the storage writer (closes files, stops write thread).
+   storage_writer_.ShutdownShaderStorage();
+diff --git a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h
+index a0a97c894b..a55ab9bd3d 100644
+--- a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h
++++ b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h
+@@ -17,10 +17,12 @@
+ #include <cstring>
+ #include <deque>
+ #include <filesystem>
++#include <condition_variable>
+ #include <functional>
+ #include <memory>
+ #include <mutex>
+ #include <set>
++#include <thread>
+ #include <unordered_map>
+ #include <utility>
+ #include <vector>
+@@ -159,6 +161,9 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
+       const std::filesystem::path& cache_root, uint32_t title_id, bool blocking,
+       std::function<void()> completion_callback = nullptr);
+   void ShutdownShaderStorage();
++  // Writes what the driver has compiled to the disk if there is more of it than
++  // at the last time. From any thread.
++  void SaveDriverCache();
+ 
+   void EndSubmission();
+   size_t pipeline_count() const { return pipelines_.size(); }
+@@ -661,8 +666,21 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
+   // index).
+   ShaderStorageWriter<PipelineStoredDescription> storage_writer_;
+ 
++  // Saves the driver's cache once no more pipelines are being created, as the
++  // process may end without a shutdown.
++  void DriverCacheThread();
++  // Guards replacing vk_pipeline_cache_ and the two below against a save.
++  std::mutex driver_cache_mutex_;
+   // VkPipelineCache persistence path.
+   std::filesystem::path vk_pipeline_cache_path_;
++  // Of the data in the file.
++  uint64_t driver_cache_hash_ = 0;
++  // Pipelines created since the last save.
++  std::atomic<uint32_t> driver_cache_unsaved_{0};
++  std::mutex driver_cache_thread_mutex_;
++  std::condition_variable driver_cache_thread_wake_;
++  bool driver_cache_thread_stop_ = false;
++  std::thread driver_cache_thread_;
+ };
+ 
+ }  // namespace vulkan

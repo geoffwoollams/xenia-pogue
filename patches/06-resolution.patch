@@ -1,5 +1,5 @@
 diff --git a/src/xenia/gpu/vulkan/vulkan_command_processor.cc b/src/xenia/gpu/vulkan/vulkan_command_processor.cc
-index 7d7dfdd7a6..2749b11368 100644
+index 7d7dfdd7a6..ac84af6ab3 100644
 --- a/src/xenia/gpu/vulkan/vulkan_command_processor.cc
 +++ b/src/xenia/gpu/vulkan/vulkan_command_processor.cc
 @@ -15,6 +15,7 @@
@@ -18,7 +18,20 @@ index 7d7dfdd7a6..2749b11368 100644
  DECLARE_bool(gpu_debug_markers);
  DECLARE_bool(memexport_enable);
  DECLARE_bool(submit_on_primary_buffer_end);
-@@ -448,6 +450,32 @@ bool VulkanCommandProcessor::SetupContext() {
+@@ -211,6 +213,12 @@ void VulkanCommandProcessor::InitializeShaderStorage(
+                                            std::move(completion_callback));
+ }
+ 
++void VulkanCommandProcessor::SaveDriverCache() {
++  if (pipeline_cache_) {
++    pipeline_cache_->SaveDriverCache();
++  }
++}
++
+ void VulkanCommandProcessor::RestoreEdramSnapshot(const void* snapshot,
+                                                   size_t size_bytes) {
+   // Starting a new frame because descriptors may be needed.
+@@ -448,6 +456,32 @@ bool VulkanCommandProcessor::SetupContext() {
    bool draw_resolution_scale_not_clamped =
        TextureCache::GetConfigDrawResolutionScale(draw_resolution_scale_x,
                                                   draw_resolution_scale_y);
@@ -51,7 +64,7 @@ index 7d7dfdd7a6..2749b11368 100644
    // Check if sparse binding is supported for resolution scaling
    bool has_sparse_binding = device_properties.sparseBinding &&
                              device_properties.sparseResidencyBuffer;
-@@ -2041,6 +2069,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
+@@ -2041,6 +2075,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
                                         uint32_t frontbuffer_width,
                                         uint32_t frontbuffer_height) {
    SCOPE_profile_cpu_f("gpu");

@@ -1,6 +1,7 @@
 // xenia-pogue: xenia-edge with no interface of its own, for Pogue to run Xbox 360 games with.
 
 #include <signal.h>
+#include <unistd.h>
 
 #include <SDL3/SDL.h>
 
@@ -10,6 +11,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -27,6 +29,7 @@
 #include "third_party/rapidjson/include/rapidjson/prettywriter.h"
 #include "third_party/rapidjson/include/rapidjson/stringbuffer.h"
 #include "third_party/utfcpp/source/utf8.h"
+#include "watch.h"
 #include "window.h"
 #include "xenia/apu/sdl/sdl_audio_system.h"
 #include "xenia/apu/apu_flags.h"
@@ -176,6 +179,7 @@ class Game {
     menu_->on_update = [this] { Pause(); };
     const bool keyboard = xe::hid::DeviceWanted("keyboard");
     GameWindow::SetApp(name.c_str(), "pogue", launch_.windowed, menu_.get(), launch_.only_players, keyboard);
+    watch::Start();
     if (!SDL_Init(SDL_INIT_VIDEO)) {
       PrintError(fmt::format("no window could be opened: {}", SDL_GetError()));
       return 1;
@@ -201,6 +205,11 @@ class Game {
     }
     std::thread(&Game::Emulate, this).detach();
     context_->Run();
+    watch::Ending();
+    // (with a window to draw in, the graphics are there until this thread lets go of them)
+    if (presenter_) {
+      emulator_->graphics_system()->command_processor()->SaveDriverCache();
+    }
     // As xenia does: its threads can't all be stopped, and what games save is already on disk
     xe::FlushLog();
     std::quick_exit(0);
@@ -237,9 +246,9 @@ class Game {
     });
     // A game that starts another part of itself has everything set up again
     emulator_->on_title_closing.AddListener(
-        [this] { context_->CallInUIThreadSynchronous([this] { drawer_->ClearDialogs(); }); });
+        [this] { InWindowThread([this] { drawer_->ClearDialogs(); }); });
     emulator_->on_before_shutdown.AddListener([this] {
-      context_->CallInUIThreadSynchronous([this] {
+      InWindowThread([this] {
         drawer_->ClearNotifications();
         DisconnectWindow();
       });
@@ -270,6 +279,15 @@ class Game {
     }
     emulator_->WaitUntilExit();
     context_->RequestDeferredQuit();
+  }
+
+  // Before something is taken apart. Once the program is ending it stays, as that still uses it
+  void InWindowThread(std::function<void()> function) {
+    if (!context_->CallInUIThreadSynchronous(std::move(function))) {
+      for (;;) {
+        pause();
+      }
+    }
   }
 
   void DoAction(const PogueOverlayAction& action) {

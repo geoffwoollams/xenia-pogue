@@ -169,6 +169,16 @@ X.XDestroyWindow(display, part.id)
 check('ends in order with the window it is in', part.until(copy.over, 10) and copy.program.returncode == 0 and
       part.until(lambda: copy.said('closed'), 1), copy.program.returncode, copy.lines)
 
+part = Part(960, 540)
+for signal_, args, least, most in ((signal.SIGTERM, [], 0, 2.5), (signal.SIGINT, [], 0, 2.5), (signal.SIGTERM, ['--stuck'], 2.5, 6)):
+    copy = Copy(part.id, *args)
+    check('starts to be ended', part.until(lambda: copy.said('ready')), copy.lines)
+    began = time.time()
+    copy.program.send_signal(signal_)
+    ended = part.until(copy.over, 10)
+    took = time.time() - began
+    check(f'ends by {signal_.name} {" ".join(args)}', ended and copy.program.returncode == 0 and least <= took <= most, copy.program.returncode, took)
+
 for parent in 'window', '99999999':
     copy = Copy(parent)
     check(f'no window {parent}', part.until(copy.over, 10) and copy.program.returncode == 1 and part.until(lambda: copy.said('no window'), 1),

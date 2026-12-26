@@ -16,7 +16,7 @@ save() { # <patch> <path>...
 }
 save 01-build.patch CMakeLists.txt third_party/CMakeLists.txt src/xenia/CMakeLists.txt 'src/xenia/*/CMakeLists.txt'
 save 02-input.patch 'src/xenia/hid/*.cc' 'src/xenia/hid/*.h'
-save 07-pause.patch src/xenia/kernel/guest_scheduler.cc src/xenia/base/clock.cc src/xenia/base/clock.h src/xenia/gpu/graphics_system.cc src/xenia/apu/sdl src/xenia/apu/audio_system.cc
+save 07-pause.patch src/xenia/kernel/guest_scheduler.cc src/xenia/kernel/guest_scheduler.h src/xenia/kernel/kernel_state.cc src/xenia/gpu/command_processor.cc src/xenia/base/clock.cc src/xenia/base/clock.h src/xenia/gpu/graphics_system.cc src/xenia/apu/sdl src/xenia/apu/audio_system.cc
 save 08-title-bar.patch src/xenia/ui/presenter.cc src/xenia/ui/presenter.h
 save 03-quiet.patch src/xenia/base ':!src/xenia/base/clock.*' ':!src/xenia/base/mapped_memory.h' src/xenia/cpu ':!src/xenia/cpu/lzx.cc' ':!src/xenia/cpu/xex_module.*' src/xenia/helper src/xenia/gpu/vulkan/vulkan_graphics_system.cc src/xenia/ui/vulkan src/xenia/kernel/xboxkrnl src/xenia/emulator.cc src/xenia/emulator.h
 save 06-resolution.patch src/xenia/gpu/vulkan/vulkan_command_processor.cc
@@ -28,6 +28,8 @@ save 10-framebuffers.patch src/xenia/gpu/vulkan/vulkan_render_target_cache.cc sr
 save 12-damaged-files.patch src/xenia/base/mapped_memory.h src/xenia/cpu/lzx.cc src/xenia/cpu/xex_module.cc src/xenia/cpu/xex_module.h src/xenia/gpu/shader_storage.h src/xenia/kernel/user_module.cc src/xenia/kernel/util src/xenia/kernel/xam/xdbf src/xenia/kernel/xam/user_profile.cc src/xenia/vfs
 save 13-index-upload.patch src/xenia/gpu/vulkan/vulkan_primitive_processor.cc
 save 14-devices.patch third_party/SDL3/src/core/linux/SDL_udev.c
-# nothing left out
-left=$(comm -23 <(changes --name-only | sort) <(sed -n 's|^diff --git a/.* b/||p' patches/*.patch | sort))
+save 15-kept-by-the-driver.patch src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc src/xenia/gpu/vulkan/vulkan_pipeline_cache.h src/xenia/gpu/vulkan/vulkan_command_processor.h src/xenia/gpu/command_processor.h
+save 16-reset-index.patch src/xenia/gpu/primitive_processor.cc src/xenia/gpu/primitive_processor.h
+# nothing left out. (xenia-edge's own build changes this file of SDL's each time it is configured)
+left=$(comm -23 <(changes --name-only -- . ':!third_party/SDL3/cmake/sdlcommands.cmake' | sort) <(sed -n 's|^diff --git a/.* b/||p' patches/*.patch | sort))
 [ -z "$left" ] || { echo "in no patch: $left" >&2; exit 1; }

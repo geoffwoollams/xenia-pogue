@@ -12,6 +12,7 @@ add_executable(xenia-pogue
   ${CMAKE_CURRENT_LIST_DIR}/games.cc
   ${CMAKE_CURRENT_LIST_DIR}/menu.cc
   ${CMAKE_CURRENT_LIST_DIR}/names.c
+  ${CMAKE_CURRENT_LIST_DIR}/watch.cc
   ${CMAKE_CURRENT_LIST_DIR}/window.cc
 )
 target_compile_definitions(xenia-pogue PRIVATE XENIA_POGUE_VERSION="${XENIA_POGUE_VERSION}")
@@ -48,7 +49,7 @@ target_link_options(xenia-pogue-files-test PRIVATE -static-libstdc++ -Wl,--gc-se
 xe_target_defaults(xenia-pogue-files-test)
 
 add_executable(xenia-pogue-players-test EXCLUDE_FROM_ALL ${CMAKE_CURRENT_LIST_DIR}/../tests/players.cc
-  ${CMAKE_CURRENT_LIST_DIR}/menu.cc ${CMAKE_CURRENT_LIST_DIR}/window.cc)
+  ${CMAKE_CURRENT_LIST_DIR}/menu.cc ${CMAKE_CURRENT_LIST_DIR}/watch.cc ${CMAKE_CURRENT_LIST_DIR}/window.cc)
 target_link_libraries(xenia-pogue-players-test PRIVATE ${XENIA_POGUE_LIBRARIES})
 target_link_options(xenia-pogue-players-test PRIVATE -static-libstdc++ -Wl,--gc-sections)
 xe_target_defaults(xenia-pogue-players-test)
