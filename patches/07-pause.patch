@@ -37,27 +37,31 @@ index bd989d061e..ffe48f71b6 100644
    }
    const auto driver = static_cast<SDLAudioDriver*>(userdata);
 diff --git a/src/xenia/base/clock.cc b/src/xenia/base/clock.cc
-index 20d406f44b..e75906fb08 100644
+index 20d406f44b..fb75216e45 100644
 --- a/src/xenia/base/clock.cc
 +++ b/src/xenia/base/clock.cc
-@@ -9,6 +9,7 @@
+@@ -9,7 +9,9 @@
  
  #include "xenia/base/clock.h"
  
 +#include <atomic>
  #include <mutex>
++#include <utility>
  
  #include "xenia/base/assert.h"
-@@ -63,6 +64,8 @@ using tick_mutex_type = std::mutex;
+ #include "xenia/base/math.h"
+@@ -63,6 +65,10 @@ using tick_mutex_type = std::mutex;
  // std::mutex tick_mutex_;
  static tick_mutex_type tick_mutex_;
  
 +static std::atomic<bool> guest_paused_{false};
++static std::mutex guest_pause_listener_mutex_;
++static std::function<void(bool)> guest_pause_listener_;
 +
  static void RecomputeGuestSystemTimeRatio() {
    std::pair<uint64_t, uint64_t> frac(uint64_t(10000000), guest_tick_frequency_);
    reduce_fraction(frac);
-@@ -107,6 +110,9 @@ uint64_t UpdateGuestClock() {
+@@ -107,6 +113,9 @@ uint64_t UpdateGuestClock() {
                                     ? host_tick_count - last_host_tick_count_
                                     : 0;
      last_host_tick_count_ = host_tick_count;
@@ -67,7 +71,7 @@ index 20d406f44b..e75906fb08 100644
      uint64_t guest_tick_delta =
          host_tick_delta * guest_tick_ratio_.first / guest_tick_ratio_.second;
      last_guest_tick_count_ += guest_tick_delta;
-@@ -146,6 +152,21 @@ uint64_t Clock::QueryHostTickCount() {
+@@ -146,6 +155,33 @@ uint64_t Clock::QueryHostTickCount() {
    return host_tick_count_platform();
  }
  
@@ -80,6 +84,18 @@ index 20d406f44b..e75906fb08 100644
 +    guest_paused_ = paused;
 +  }
 +  guest_paused_.notify_all();
++  std::lock_guard<std::mutex> lock(guest_pause_listener_mutex_);
++  if (guest_pause_listener_) {
++    guest_pause_listener_(paused);
++  }
++}
++
++void Clock::SetGuestPauseListener(std::function<void(bool paused)> listener) {
++  std::lock_guard<std::mutex> lock(guest_pause_listener_mutex_);
++  guest_pause_listener_ = std::move(listener);
++  if (guest_pause_listener_) {
++    guest_pause_listener_(guest_paused_);
++  }
 +}
 +
 +bool Clock::IsGuestPaused() { return guest_paused_; }
@@ -90,10 +106,18 @@ index 20d406f44b..e75906fb08 100644
  
  void Clock::set_guest_time_scalar(double scalar) {
 diff --git a/src/xenia/base/clock.h b/src/xenia/base/clock.h
-index ecfe44284e..f39a083341 100644
+index ecfe44284e..881e7c03f3 100644
 --- a/src/xenia/base/clock.h
 +++ b/src/xenia/base/clock.h
-@@ -68,6 +68,12 @@ class Clock {
+@@ -12,6 +12,7 @@
+ 
+ #include <chrono>
+ #include <cstdint>
++#include <functional>
+ 
+ #include "xenia/base/cvar.h"
+ #include "xenia/base/platform.h"
+@@ -68,6 +69,15 @@ class Clock {
    // Sets the guest ticks-per-second.
    static void set_guest_tick_frequency(uint64_t frequency);
  
@@ -102,10 +126,27 @@ index ecfe44284e..f39a083341 100644
 +  static void SetGuestPaused(bool paused);
 +  static bool IsGuestPaused();
 +  static void WaitWhileGuestPaused();
++  // |listener| is told now and at each change whether the guest is paused.
++  // Null ends that, and once this returns it isn't running either.
++  static void SetGuestPauseListener(std::function<void(bool paused)> listener);
 +
    // Queries the current guest tick count, accounting for frequency adjustment
    // and scaling.
    static uint64_t QueryGuestTickCount();
+diff --git a/src/xenia/gpu/command_processor.cc b/src/xenia/gpu/command_processor.cc
+index b737ec1fb1..e3bfa1f8aa 100644
+--- a/src/xenia/gpu/command_processor.cc
++++ b/src/xenia/gpu/command_processor.cc
+@@ -577,7 +577,8 @@ void CommandProcessor::WorkerThreadMain() {
+       do {
+         // If we spin around too much, revert to a "low-power" state.
+         if (loop_count > 500) {
+-          constexpr int wait_time_ms = 2;
++          // While paused nothing the guest owes or is owed is urgent.
++          const int wait_time_ms = Clock::IsGuestPaused() ? 20 : 2;
+           xe::threading::Wait(write_ptr_index_event_.get(),
+                               std::chrono::milliseconds(wait_time_ms));
+           // Strict ZPD may still owe the guest a report it's spinning on with
 diff --git a/src/xenia/gpu/graphics_system.cc b/src/xenia/gpu/graphics_system.cc
 index 321c58f1bc..7990dbbf4a 100644
 --- a/src/xenia/gpu/graphics_system.cc
@@ -122,10 +163,22 @@ index 321c58f1bc..7990dbbf4a 100644
                // Read guest_display_refresh_cap cvar each frame to allow
                // runtime changes
 diff --git a/src/xenia/kernel/guest_scheduler.cc b/src/xenia/kernel/guest_scheduler.cc
-index f7d26387cf..497c9580fd 100644
+index f7d26387cf..56c068fa90 100644
 --- a/src/xenia/kernel/guest_scheduler.cc
 +++ b/src/xenia/kernel/guest_scheduler.cc
-@@ -2197,7 +2197,8 @@ void GuestScheduler::WatchdogLoop() {
+@@ -2181,7 +2181,10 @@ void GuestScheduler::WatchdogLoop() {
+     period_us = kMinWatchdogPeriodUs;
+   }
+   while (!shutting_down_.load()) {
+-    if (period_us >= 1000) {
++    if (Clock::IsGuestPaused()) {
++      // Nobody waits for their turn then, but what spins still has to give way.
++      xe::threading::Wait(watchdog_event_.get(), kPausedWatchdogPeriod);
++    } else if (period_us >= 1000) {
+       // Event wait so Shutdown's Set is observed immediately.
+       xe::threading::Wait(watchdog_event_.get(),
+                           std::chrono::milliseconds(period_us / 1000));
+@@ -2197,7 +2200,8 @@ void GuestScheduler::WatchdogLoop() {
      // Only meaningful once something has been dispatched, so a title still
      // loading is not reported.
      uint32_t frame = xe::logging::GetFrameNumber();
@@ -135,3 +188,73 @@ index f7d26387cf..497c9580fd 100644
        last_frame_number_ = frame;
        no_progress_ticks_ = 0;
        no_progress_reported_ = false;
+diff --git a/src/xenia/kernel/guest_scheduler.h b/src/xenia/kernel/guest_scheduler.h
+index 7a9185cf46..136a01fd7a 100644
+--- a/src/xenia/kernel/guest_scheduler.h
++++ b/src/xenia/kernel/guest_scheduler.h
+@@ -205,6 +205,7 @@ class GuestScheduler {
+   // Floor on the watchdog's wake period. Below this the wakeups cost more than
+   // the preemption accuracy is worth on a mobile SoC.
+   static constexpr uint64_t kMinWatchdogPeriodUs = 250;
++  static constexpr std::chrono::milliseconds kPausedWatchdogPeriod{50};
+ 
+   // Per-CPU dispatch state, each driven by its own host thread. Ready and
+   // blocked fibers are intrusive FIFOs linked through
+diff --git a/src/xenia/kernel/kernel_state.cc b/src/xenia/kernel/kernel_state.cc
+index ecd415310a..4fd181e550 100644
+--- a/src/xenia/kernel/kernel_state.cc
++++ b/src/xenia/kernel/kernel_state.cc
+@@ -92,6 +92,7 @@ KernelState::KernelState(Emulator* emulator)
+ }
+ 
+ KernelState::~KernelState() {
++  Clock::SetGuestPauseListener(nullptr);
+   // Before anything a timer callback touches goes away.
+   XTimer::CancelAll();
+ 
+@@ -267,6 +268,15 @@ const std::unique_ptr<xam::SpaInfo> KernelState::module_xdbf(
+   if (XSUCCEEDED(exec_module->GetSection(
+           fmt::format("{:08X}", exec_module->title_id()).c_str(),
+           &resource_data, &resource_size))) {
++    // Both are the program's word.
++    const uint32_t base = exec_module->xex_module()->base_address();
++    const uint32_t image_size = exec_module->xex_module()->image_size();
++    if (resource_data < base || resource_data - base > image_size ||
++        resource_size > image_size - (resource_data - base)) {
++      XELOGE("The title's database is outside its image: {:08X}, {} bytes",
++             resource_data, resource_size);
++      return nullptr;
++    }
+     return std::make_unique<xam::SpaInfo>(std::span<uint8_t>(
+         memory()->TranslateVirtual(resource_data), resource_size));
+   }
+@@ -1548,8 +1558,6 @@ uint32_t KernelState::CreateKeTimestampBundle() {
+   // Check again under lock - should have been initialized during boot
+   if (ke_timestamp_bundle_ptr_) {
+     // Already initialized during InitializeKernelGuestGlobals
+-    // Timer should also already be running
+-    assert_not_null(timestamp_timer_);
+     return ke_timestamp_bundle_ptr_;
+   }
+ 
+@@ -2077,10 +2085,16 @@ void KernelState::InitializeKernelGuestGlobals() {
+ 
+   ke_timestamp_bundle_ptr_ = pKeTimeStampBundle;
+ 
+-  // Start the update timer
+-  timestamp_timer_ = xe::threading::HighResolutionTimer::CreateRepeating(
+-      std::chrono::milliseconds(1),
+-      [this]() { this->UpdateKeTimestampBundle(); });
++  // Start the update timer. The time it writes stands still while paused.
++  Clock::SetGuestPauseListener([this](bool paused) {
++    if (paused) {
++      timestamp_timer_.reset();
++    } else if (!timestamp_timer_) {
++      timestamp_timer_ = xe::threading::HighResolutionTimer::CreateRepeating(
++          std::chrono::milliseconds(1),
++          [this]() { this->UpdateKeTimestampBundle(); });
++    }
++  });
+ }
+ 
+ void KernelState::InitializeXbdmCpuCounters() {
