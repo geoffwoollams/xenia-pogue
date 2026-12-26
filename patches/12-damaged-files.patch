@@ -537,6 +537,19 @@ index 65c0c63964..36310a1ead 100644
            sb.AppendFormat("    {} - {} imports\n", name,
                            (uint16_t)library->count);
  
+diff --git a/src/xenia/kernel/util/game_info_database.cc b/src/xenia/kernel/util/game_info_database.cc
+index dd7a841bcd..4e4d699cb5 100644
+--- a/src/xenia/kernel/util/game_info_database.cc
++++ b/src/xenia/kernel/util/game_info_database.cc
+@@ -68,7 +68,7 @@ void GameInfoDatabase::Init(const xam::SpaInfo* data) {
+ }
+ 
+ void GameInfoDatabase::Update(const xam::SpaInfo* new_spa) {
+-  if (*spa_gamedata_ <= *new_spa) {
++  if (is_valid_ && *new_spa <= *spa_gamedata_) {
+     return;
+   }
+ 
 diff --git a/src/xenia/kernel/util/xex2_util.h b/src/xenia/kernel/util/xex2_util.h
 index 0365fd1234..5ed74028a3 100644
 --- a/src/xenia/kernel/util/xex2_util.h
@@ -595,24 +608,150 @@ index 0365fd1234..5ed74028a3 100644
  inline bool GetXexOptHeader(const xex2_header* header, xex2_header_keys key,
                              T* out_ptr) {
 diff --git a/src/xenia/kernel/xam/user_profile.cc b/src/xenia/kernel/xam/user_profile.cc
-index a6f895858a..6620b003a5 100644
+index a6f895858a..4114bc3b86 100644
 --- a/src/xenia/kernel/xam/user_profile.cc
 +++ b/src/xenia/kernel/xam/user_profile.cc
-@@ -81,9 +81,14 @@ void UserProfile::LoadProfileGpds() {
+@@ -10,13 +10,19 @@
+ #include "xenia/kernel/xam/user_profile.h"
+ 
+ #include <array>
++#include <charconv>
++#include <set>
+ 
+ #include "embedded_app_icon.h"
+ #include "third_party/fmt/include/fmt/format.h"
++#include "xenia/base/filesystem.h"
++#include "xenia/base/logging.h"
+ #include "xenia/base/png_utils.h"
++#include "xenia/base/utf8.h"
+ #include "xenia/kernel/kernel_state.h"
+ #include "xenia/kernel/util/shim_utils.h"
+ #include "xenia/kernel/xam/xdbf/gpd_info.h"
++#include "xenia/vfs/devices/host_path_entry.h"
+ 
+ namespace xe {
+ namespace kernel {
+@@ -67,23 +73,63 @@ const GpdInfo* UserProfile::GetGpd(const uint32_t title_id) const {
+ }
+ 
+ void UserProfile::LoadProfileGpds() {
++  std::set<uint32_t> titles;
+   // First load dashboard GPD because it stores all opened games
+   dashboard_gpd_ = LoadGpd(kDashboardID);
+   if (!dashboard_gpd_.IsValid()) {
+     dashboard_gpd_ = GpdInfoProfile();
++    KeepUnreadableGpd(kDashboardID);
++  }
++  // The files themselves say which titles there are too, as the list may have
++  // been lost. One that isn't loaded would be written over when its title runs.
++  if (auto folder = kernel_state()->file_system()->ResolvePath(
++          fmt::format("User_{:016X}:\\", xuid_))) {
++    for (const auto& child : folder->children()) {
++      const std::string& name = child->name();
++      uint32_t title_id = 0;
++      const char* const digits_end = name.data() + 8;
++      if (name.size() == 12 && xe::utf8::ends_with_case(name, ".gpd") &&
++          std::from_chars(name.data(), digits_end, title_id, 16).ptr ==
++              digits_end &&
++          title_id != kDashboardID) {
++        titles.insert(title_id);
++      }
++    }
++  }
++  for (const auto& title : dashboard_gpd_.GetTitlesInfo()) {
++    titles.insert(title->title_id);
+   }
+ 
+-  const auto gpds_to_load = dashboard_gpd_.GetTitlesInfo();
+-
+-  for (const auto& gpd : gpds_to_load) {
+-    const auto gpd_data = LoadGpd(gpd->title_id);
+-    if (gpd_data.empty()) {
++  for (const uint32_t title_id : titles) {
++    const auto gpd_data = LoadGpd(title_id);
++    GpdInfoTitle title_gpd(title_id, gpd_data);
++    // A damaged one is made anew when its title runs.
++    if (gpd_data.empty() || !title_gpd.IsValid()) {
++      KeepUnreadableGpd(title_id);
        continue;
      }
  
-+    GpdInfoTitle title_gpd(gpd->title_id, gpd_data);
-+    // A damaged one is made anew when its title runs.
-+    if (!title_gpd.IsValid()) {
-+      continue;
-+    }
-+
      // Use insert_or_assign to replace existing GPDs when reloading
 -    games_gpd_.insert_or_assign(gpd->title_id,
 -                                GpdInfoTitle(gpd->title_id, gpd_data));
-+    games_gpd_.insert_or_assign(gpd->title_id, title_gpd);
++    games_gpd_.insert_or_assign(title_id, title_gpd);
++  }
++}
++
++void UserProfile::KeepUnreadableGpd(const uint32_t title_id) {
++  auto entry = kernel_state()->file_system()->ResolvePath(
++      fmt::format("User_{:016X}:\\{:08X}.gpd", xuid_, title_id));
++  if (!entry || !entry->size()) {
++    return;
++  }
++  for (int i = 1; i < 100; ++i) {
++    const std::string name = fmt::format("{:08X}.gpd.unreadable{}", title_id, i);
++    const X_STATUS result = entry->Rename(entry->parent(), name, false);
++    if (result == X_STATUS_OBJECT_NAME_COLLISION) {
++      continue;
++    }
++    if (result == X_STATUS_SUCCESS) {
++      XELOGW("User {:016X}: unreadable GPD kept as {}", xuid_, name);
++    }
++    return;
    }
+ }
+ 
+@@ -237,6 +283,8 @@ std::vector<uint8_t> UserProfile::LoadGpd(const uint32_t title_id) {
+     return {};
+   }
+ 
++  // Another copy of the program may have written it since.
++  entry->update();
+   vfs::File* file;
+   auto result = entry->Open(vfs::FileAccess::kFileReadData, &file);
+   if (result != X_STATUS_SUCCESS) {
+@@ -254,6 +302,7 @@ std::vector<uint8_t> UserProfile::LoadGpd(const uint32_t title_id) {
+         "User {} (XUID: {:016X}) cannot read profile GPD! Status: {:08X} read: "
+         "{}/{} bytes",
+         name(), xuid(), result, read_size, entry->size());
++    file->Destroy();
+     return {};
+   }
+ 
+@@ -275,6 +324,18 @@ bool UserProfile::WriteGpd(const uint32_t title_id) {
+   const std::string mounted_path =
+       fmt::format("User_{:016X}:\\{:08X}.gpd", xuid_, title_id);
+ 
++  // The one there is stays until the new one is complete.
++  vfs::Entry* const entry =
++      kernel_state()->file_system()->ResolvePath(mounted_path);
++  if (auto* const host_entry = dynamic_cast<vfs::HostPathEntry*>(entry)) {
++    if (!xe::filesystem::ReplaceFile(host_entry->host_path(), {}, data)) {
++      XELOGE("User {:016X}: {:08X}.gpd could not be written", xuid_, title_id);
++      return false;
++    }
++    host_entry->update();
++    return true;
++  }
++
+   const X_STATUS result = kernel_state()->file_system()->OpenFile(
+       nullptr, mounted_path, vfs::FileDisposition::kOverwriteIf,
+       vfs::FileAccess::kGenericWrite, false, true, &file, &action);
+@@ -284,9 +345,13 @@ bool UserProfile::WriteGpd(const uint32_t title_id) {
+   }
+ 
+   size_t written_bytes = 0;
+-  file->WriteSync(std::span<uint8_t>(data.data(), data.size()), 0,
+-                  &written_bytes);
++  const X_STATUS written = file->WriteSync(
++      std::span<uint8_t>(data.data(), data.size()), 0, &written_bytes);
+   file->Destroy();
++  if (written != X_STATUS_SUCCESS || written_bytes != data.size()) {
++    XELOGE("User {:016X}: {:08X}.gpd could not be written", xuid_, title_id);
++    return false;
++  }
+   return true;
  }
  
 diff --git a/src/xenia/kernel/xam/xdbf/gpd_info.cc b/src/xenia/kernel/xam/xdbf/gpd_info.cc
@@ -1437,10 +1576,20 @@ index 8bb8015372..62800663b5 100644
        static_cast<HostPathEntry*>(new_parent)->host_path_ / xe::to_path(name);
  
 diff --git a/src/xenia/vfs/devices/xcontent_devices/stfs_container_device.cc b/src/xenia/vfs/devices/xcontent_devices/stfs_container_device.cc
-index 8bb2e8aed9..2fe2a3c5aa 100644
+index 8bb2e8aed9..ded19a47bd 100644
 --- a/src/xenia/vfs/devices/xcontent_devices/stfs_container_device.cc
 +++ b/src/xenia/vfs/devices/xcontent_devices/stfs_container_device.cc
-@@ -86,6 +86,12 @@ StfsContainerDevice::Result StfsContainerDevice::Read() {
+@@ -69,6 +69,9 @@ StfsContainerDevice::Result StfsContainerDevice::Read() {
+   auto& descriptor =
+       GetContainerHeader()->content_metadata.volume_descriptor.stfs;
+   uint32_t table_block_index = descriptor.file_table_block_number();
++  // As in ReadEntry.
++  uint32_t passed_block = kEndOfChain;
++  size_t next_passed = 1;
+   size_t n = 0;
+   for (n = 0; n < descriptor.file_table_block_count; n++) {
+     const size_t offset = BlockToOffset(table_block_index);
+@@ -86,6 +89,12 @@ StfsContainerDevice::Result StfsContainerDevice::Read() {
          break;
        }
  
@@ -1453,6 +1602,49 @@ index 8bb2e8aed9..2fe2a3c5aa 100644
        StfsContainerEntry* parent_entry =
            dir_entry.directory_index == 0xFFFF
                ? root_entry
+@@ -104,8 +113,12 @@ StfsContainerDevice::Result StfsContainerDevice::Read() {
+     if (!block_hash) {
+       return Result::kReadError;
+     }
++    if (n + 1 == next_passed) {
++      passed_block = table_block_index;
++      next_passed *= 2;
++    }
+     table_block_index = block_hash->level0_next_block();
+-    if (table_block_index == kEndOfChain) {
++    if (table_block_index == kEndOfChain || table_block_index == passed_block) {
+       break;
+     }
+   }
+@@ -151,6 +164,10 @@ std::unique_ptr<StfsContainerEntry> StfsContainerDevice::ReadEntry(
+     uint32_t block_index = dir_entry->start_block_number();
+     size_t remaining_size = dir_entry->length;
+     size_t block_count = 0;
++    // One block that the chain has passed, moved on ever more seldom: a chain
++    // that goes in a circle comes back to it.
++    uint32_t passed_block = kEndOfChain;
++    size_t next_passed = 1;
+     while (remaining_size && block_index != kEndOfChain) {
+       size_t block_size =
+           std::min(static_cast<size_t>(kBlockSize), remaining_size);
+@@ -174,7 +191,17 @@ std::unique_ptr<StfsContainerEntry> StfsContainerDevice::ReadEntry(
+       if (!block_hash) {
+         return nullptr;
+       }
++      if (block_count == next_passed) {
++        passed_block = block_index;
++        next_passed *= 2;
++      }
+       block_index = block_hash->level0_next_block();
++      // (what follows a file's last block says nothing)
++      if (remaining_size && block_index != kEndOfChain &&
++          block_index == passed_block) {
++        XELOGE("STFS file {} goes in a circle", name);
++        return nullptr;
++      }
+     }
+ 
+     if (remaining_size) {
 diff --git a/src/xenia/vfs/devices/xcontent_devices/svod_container_device.cc b/src/xenia/vfs/devices/xcontent_devices/svod_container_device.cc
 index 20042e2a7d..0061fd3cf8 100644
 --- a/src/xenia/vfs/devices/xcontent_devices/svod_container_device.cc

@@ -1,3 +1,18 @@
+diff --git a/src/xenia/kernel/xam/user_tracker.cc b/src/xenia/kernel/xam/user_tracker.cc
+index fe10b8eece..4ee52a240e 100644
+--- a/src/xenia/kernel/xam/user_tracker.cc
++++ b/src/xenia/kernel/xam/user_tracker.cc
+@@ -173,6 +173,10 @@ void UserTracker::AddTitleToPlayedList(uint64_t xuid) {
+     user->dashboard_gpd_.AddNewTitle(spa_data_);
+     UpdateSettingValue(xuid, kDashboardID,
+                        UserSettingId::XPROFILE_GAMERCARD_TITLES_PLAYED, 1);
++    // What was earned before the list of titles was lost.
++    if (user->games_gpd_.at(title_id).GetUnlockedAchievementCount()) {
++      RefreshTitleSummary(xuid, title_id);
++    }
+     title_info = user->dashboard_gpd_.GetTitleInfo(title_id);
+   }
+   // Normally we only need to update last booted time. Everything else is filled
 diff --git a/src/xenia/kernel/xam/xam_content.cc b/src/xenia/kernel/xam/xam_content.cc
 index 59d5bc0f9b..e209d513d7 100644
 --- a/src/xenia/kernel/xam/xam_content.cc
@@ -421,10 +436,32 @@ index dea185f0f4..98361446de 100644
      if (!server) {
        XELOGW("Title servers: {} has no IPv4 address", host);
 diff --git a/src/xenia/kernel/xsocket.cc b/src/xenia/kernel/xsocket.cc
-index 1b30240863..19b33b5ab4 100644
+index 1b30240863..4699379ff8 100644
 --- a/src/xenia/kernel/xsocket.cc
 +++ b/src/xenia/kernel/xsocket.cc
-@@ -1098,6 +1098,12 @@ void XSocket::RunCooperatively(asio::error_code& ec, RetryMode mode,
+@@ -933,19 +933,8 @@ X_STATUS XSocket::SetMulticastGroup(bool join, uint32_t group) {
+   } else {
+     multicast_groups_.erase(it);
+   }
+-  // The host joins too so the group's datagrams arrive.
+-  ip_mreq request = {};
+-  request.imr_multiaddr.s_addr = htonl(group);
+-  request.imr_interface.s_addr = htonl(INADDR_ANY);
+-  const uint64_t handle = native_handle();
+-  if (handle != static_cast<uint64_t>(-1) &&
+-      setsockopt(static_cast<int>(handle), IPPROTO_IP,
+-                 join ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP,
+-                 reinterpret_cast<const char*>(&request),
+-                 sizeof(request)) < 0) {
+-    XELOGW("XSocket: host multicast {} of {:08X} failed: {:08X}",
+-           join ? "join" : "leave", group, HostSocketError());
+-  }
++  // The host doesn't join: its sockets only reach this computer, and XNet has
++  // its own way to every console.
+   return X_STATUS_SUCCESS;
+ }
+ 
+@@ -1098,6 +1087,23 @@ void XSocket::RunCooperatively(asio::error_code& ec, RetryMode mode,
    }
  }
  
@@ -432,6 +469,17 @@ index 1b30240863..19b33b5ab4 100644
 +// they have with the network off, only reach this computer.
 +static bool OutOfReach(const asio::ip::address_v4& address) {
 +  return !address.is_loopback();
++}
++
++// A socket that sends or listens before it is bound gets a port by that, which
++// the host would open on every address the computer has.
++template <typename Socket>
++static void BindInReach(Socket& socket) {
++  asio::error_code ec;
++  const auto endpoint = socket.local_endpoint(ec);
++  if (!ec && !endpoint.port()) {
++    socket.bind({asio::ip::address_v4::loopback(), 0}, ec);
++  }
 +}
 +
  X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
@@ -448,7 +496,15 @@ index 1b30240863..19b33b5ab4 100644
  
    asio::error_code ec;
  
-@@ -1277,6 +1287,10 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
+@@ -1217,6 +1227,7 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
+     }
+   } else if (udp_socket_) {
+     asio::ip::udp::endpoint endpoint(addr, port);
++    BindInReach(*udp_socket_);
+     udp_socket_->connect(endpoint, ec);
+   }
+ 
+@@ -1277,6 +1288,10 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
  
    asio::ip::address_v4 addr(name->sin_addr);
    uint16_t port = name->sin_port;
@@ -459,7 +515,15 @@ index 1b30240863..19b33b5ab4 100644
  
    // Reject duplicate active binds (Xbox 360 behaviour).  SO_REUSEADDR is set
    // on stream sockets for TIME_WAIT reclaiming but games expect a second bind
-@@ -1634,6 +1648,10 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
+@@ -1346,6 +1361,7 @@ X_STATUS XSocket::Listen(int backlog) {
+ 
+   asio::error_code ec;
+ 
++  BindInReach(*acceptor_);
+   acceptor_->listen(backlog, ec);
+   if (ec) {
+     last_error_ = AsioErrorToWSAError(ec);
+@@ -1634,7 +1650,12 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
      if (to) {
        asio::ip::address_v4 addr(to->sin_addr);
        uint16_t port = to->sin_port;
@@ -468,5 +532,7 @@ index 1b30240863..19b33b5ab4 100644
 +        return -1;
 +      }
        asio::ip::udp::endpoint endpoint(addr, port);
++      BindInReach(*udp_socket_);
  
        RunCooperatively(ec, RetryMode::kSend, [&]() {
+         bytes_sent = udp_socket_->send_to(asio::buffer(buf, buf_len), endpoint,

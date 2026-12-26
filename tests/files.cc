@@ -1,7 +1,10 @@
 // Damaged and made-up files, without a game: each is refused, and nothing is written where it shouldn't be. Run by tests/run.sh.
 // usage: xenia-pogue-files-test EMPTY_FOLDER
+#include <netinet/in.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -11,25 +14,41 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "third_party/mbedtls/include/mbedtls/sha1.h"
 #include "xenia/base/byte_order.h"
+#include "xenia/base/clock.h"
+#include "xenia/base/cvar.h"
+#include "xenia/base/filesystem.h"
 #include "xenia/base/mapped_memory.h"
 #include "xenia/cpu/lzx.h"
 #include "xenia/cpu/processor.h"
 #include "xenia/cpu/xex_module.h"
+#include "xenia/emulator.h"
 #include "xenia/gpu/shader_storage.h"
+#include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/title_id_utils.h"
+#include "xenia/kernel/util/game_info_database.h"
 #include "xenia/kernel/util/xex2_util.h"
+#include "xenia/kernel/xam/profile_manager.h"
+#include "xenia/kernel/xam/xam_state.h"
 #include "xenia/kernel/xam/xdbf/gpd_info.h"
+#include "xenia/kernel/xam/xdbf/gpd_info_title.h"
 #include "xenia/kernel/xam/xdbf/spa_info.h"
+#include "xenia/kernel/xsocket.h"
 #include "xenia/memory.h"
 #include "xenia/vfs/devices/disc_image_device.h"
 #include "xenia/vfs/devices/host_path_device.h"
+#include "xenia/vfs/devices/xcontent_container_device.h"
 #include "xenia/vfs/entry.h"
 #include "xenia/vfs/gdfx_util.h"
 #include "xenia/vfs/xex_metadata.h"
+
+DECLARE_string(network_transport);
 
 namespace fs = std::filesystem;
 using Bytes = std::vector<uint8_t>;
@@ -515,6 +534,281 @@ void Shaders(const fs::path& work) {
   });
 }
 
+Bytes Read(const fs::path& path) { return xe::filesystem::ReadAllBytes(path); }
+
+// A package with one file of |length| bytes, whose blocks follow each other as in |next|, from block 1 on
+Bytes Package(uint32_t length, const std::vector<uint32_t>& next) {
+  Bytes package(0xA000 + 0x1000 * (next.size() + 2));
+  auto* header = reinterpret_cast<xe::vfs::XContentContainerHeader*>(package.data());
+  header->content_header.magic = xe::vfs::XContentPackageType::kLive;
+  header->content_header.header_size = sizeof(*header);
+  auto& volume = header->content_metadata.volume_descriptor.stfs;
+  volume.descriptor_length = sizeof(volume);
+  volume.flags.bits.read_only_format = 1;
+  volume.file_table_block_count = 1;
+  volume.total_block_count = uint32_t(next.size() + 1);
+  auto* table = reinterpret_cast<xe::vfs::StfsHashTable*>(package.data() + 0xA000);
+  table->entries[0].set_level0_next_block(0xFFFFFF);
+  for (size_t i = 0; i < next.size(); ++i) {
+    table->entries[i + 1].set_level0_next_block(next[i]);
+  }
+  auto* file = reinterpret_cast<xe::vfs::StfsDirectoryEntry*>(package.data() + 0xB000);
+  std::memcpy(file->name, "file", 4);
+  file->flags.name_length = 4;
+  file->set_start_block_number(1);
+  file->set_allocated_data_blocks((length + 0xFFF) / 0x1000);
+  file->directory_index = 0xFFFF;
+  file->length = length;
+  return package;
+}
+
+void Packages(const fs::path& work) {
+  const auto opens = [&](const Bytes& package) {
+    Write(work / "package", package);
+    const std::unique_ptr<xe::vfs::Device> device = xe::vfs::XContentContainerDevice::CreateContentDevice("", work / "package");
+    return device && device->Initialize() && device->ResolvePath("file");
+  };
+  Check("a sound package", [&] { return opens(Package(0x4800, {3, 5, 2, 0xFFFFFF, 4})); });
+  Check("a package whose file's last block leads anywhere", [&] { return opens(Package(0x1000, {1})) && opens(Package(0x2000, {2, 1})); });
+  Check("a package's file that goes on in itself", [&] { return !opens(Package(0xFFFFFFFF, {1})); });
+  Check("a package's file that goes in a circle", [&] {
+    return !opens(Package(0xFFFFFFFF, {2, 3, 1})) && !opens(Package(0xFFFFFFFF, {2, 3, 4, 5, 6, 7, 5}));
+  });
+}
+
+void Replacing(const fs::path& work) {
+  const fs::path folder = work / "replace";
+  fs::create_directories(folder);
+  const auto alone = [&] { return std::distance(fs::directory_iterator(folder), fs::directory_iterator()) == 1; };
+  Check("a file replaced", [&] {
+    const Bytes first(5000, 1), start(3, 2), rest(10, 3);
+    Bytes both = start;
+    both.insert(both.end(), rest.begin(), rest.end());
+    return xe::filesystem::ReplaceFile(folder / "file", {}, first) && Read(folder / "file") == first &&
+           xe::filesystem::ReplaceFile(folder / "file", start, rest) && Read(folder / "file") == both && alone();
+  });
+  Check("a file that the disk has no room for", [&] {
+    const Bytes before = Read(folder / "file");
+    signal(SIGXFSZ, SIG_IGN);
+    const rlimit room = {4096, RLIM_INFINITY};
+    setrlimit(RLIMIT_FSIZE, &room);
+    return !xe::filesystem::ReplaceFile(folder / "file", {}, Bytes(100000)) && !before.empty() && Read(folder / "file") == before && alone();
+  });
+}
+
+// A game's database of this version with so many achievements
+Bytes Versioned(uint16_t major, uint16_t achievements) {
+  Bytes title(12 + 32), list(14 + 36 * achievements);
+  Put<uint32_t>(title, 0, 0x58544844);
+  Put<uint32_t>(title, 4, 1);
+  Put<uint16_t>(title, 12 + 8, major);
+  Put<uint32_t>(list, 0, 0x58414348);
+  Put<uint32_t>(list, 4, 1);
+  Put<uint16_t>(list, 12, achievements);
+  for (uint16_t i = 0; i < achievements; ++i) {
+    Put<uint16_t>(list, 14 + 36 * i, uint16_t(i + 1));
+  }
+  Bytes data(24 + 2 * 18 + 8);
+  Put<uint32_t>(data, 0, 0x58444246);
+  Put<uint32_t>(data, 4, 0x10000);
+  Put<uint32_t>(data, 8, 2);
+  Put<uint32_t>(data, 12, 2);
+  Put<uint32_t>(data, 16, 1);
+  Put<uint32_t>(data, 20, 1);
+  Put<uint16_t>(data, 24, 1);
+  Put<uint64_t>(data, 26, xe::kernel::xam::kXdbfIdXach);
+  Put<uint32_t>(data, 34, 0);
+  Put<uint32_t>(data, 38, uint32_t(list.size()));
+  Put<uint16_t>(data, 42, 1);
+  Put<uint64_t>(data, 44, xe::kernel::xam::kXdbfIdXthd);
+  Put<uint32_t>(data, 52, uint32_t(list.size()));
+  Put<uint32_t>(data, 56, uint32_t(title.size()));
+  data.insert(data.end(), list.begin(), list.end());
+  data.insert(data.end(), title.begin(), title.end());
+  return data;
+}
+
+void Updates() {
+  const auto after = [](uint16_t major) {
+    Bytes first = Versioned(2, 1), second = Versioned(major, 3);
+    const xe::kernel::xam::SpaInfo one{std::span<uint8_t>(first)}, other{std::span<uint8_t>(second)};
+    xe::kernel::util::GameInfoDatabase database(&one);
+    database.Update(&other);
+    return database.GetAchievements().size();
+  };
+  Check("a newer database is taken", [&] { return after(3) == 3; });
+  Check("an older database isn't", [&] { return after(1) == 1 && after(2) == 1; });
+}
+
+// The console itself, without a game
+xe::kernel::KernelState* Console(const fs::path& data) {
+  cvars::network_transport = "off";
+  auto* emulator = new xe::Emulator("", data, data / "content", data / "cache");
+  if (XFAILED(emulator->Setup(nullptr, nullptr, false, nullptr, nullptr, nullptr))) {
+    std::puts("no console");
+    std::fflush(stdout);
+    _exit(1);
+  }
+  emulator->MountStandardDrives();
+  return emulator->kernel_state();
+}
+
+void Profiles(const fs::path& work) {
+  using xe::kernel::kDashboardID;
+  xe::kernel::xam::GpdInfoTitle title(0x11111111);
+  const xe::kernel::xam::AchievementDetails earned(1, u"Name", u"Done", u"To do", 1, 20, {}, uint32_t(xe::kernel::xam::AchievementFlags::kAchieved));
+  title.AddAchievement(&earned);
+  const Bytes sound = title.Serialize(), damaged(100, 5);
+  bool loaded = false;
+  // Signs a player in and out, with |before| called on the folder of their files between two times
+  const auto twice = [&](const char* name, const std::function<void(const fs::path&)>& before) {
+    auto* profiles = Console(work / name)->xam_state()->profile_manager();
+    if (!profiles->CreateProfile("Player 1", false)) {
+      std::puts("no profile");
+      std::fflush(stdout);
+      _exit(1);
+    }
+    const uint64_t xuid = profiles->GetAccounts()->begin()->first;
+    fs::path folder;
+    const auto sign_in_and_out = [&] {
+      profiles->Login(xuid, 0, false);
+      profiles->Logout(0, false);
+    };
+    sign_in_and_out();
+    for (const auto& each : fs::recursive_directory_iterator(work / name)) {
+      if (each.path().filename() == "FFFE07D1.gpd") {
+        folder = each.path().parent_path();
+      }
+    }
+    if (folder.empty()) {
+      std::puts("nothing kept of a profile");
+      std::fflush(stdout);
+      _exit(1);
+    }
+    before(folder);
+    sign_in_and_out();
+    // The second time the new list of titles is sound, and doesn't have those of the old one
+    profiles->Login(xuid, 0, false);
+    loaded = profiles->GetProfile(uint8_t(0))->GetTitleAchievementStats(0x11111111).gamerscore_earned == 20;
+    return folder;
+  };
+  // (the console isn't taken apart again)
+  const auto end = [](bool good) {
+    std::fflush(stdout);
+    _exit(!good);
+    return good;
+  };
+  const auto left_over = [](const fs::path& folder) {
+    return std::ranges::any_of(fs::directory_iterator(folder), [](const auto& each) { return each.path().extension() == ".new"; });
+  };
+  Check("unreadable profile files are kept", [&] {
+    const fs::path folder = twice("damaged", [&](const fs::path& folder) {
+      Write(folder / "FFFE07D1.gpd", damaged);
+      Write(folder / "11111111.gpd", sound);
+      Write(folder / "22222222.gpd", damaged);
+      Write(folder / "22222222.gpd.unreadable1", {1});
+    });
+    return end(loaded && Read(folder / "FFFE07D1.gpd.unreadable1") == damaged && Read(folder / "11111111.gpd") == sound &&
+               Read(folder / "22222222.gpd.unreadable1") == Bytes{1} && Read(folder / "22222222.gpd.unreadable2") == damaged &&
+               !fs::exists(folder / "22222222.gpd") &&
+               xe::kernel::xam::GpdInfo(kDashboardID, Read(folder / "FFFE07D1.gpd")).IsValid() && !left_over(folder));
+  });
+  Check("a profile on a full disk stays as it was", [&] {
+    Bytes before;
+    const fs::path folder = twice("full", [&](const fs::path& folder) {
+      before = Read(folder / "FFFE07D1.gpd");
+      signal(SIGXFSZ, SIG_IGN);
+      const rlimit room = {10, RLIM_INFINITY};
+      setrlimit(RLIMIT_FSIZE, &room);
+    });
+    return end(before.size() > 10 && Read(folder / "FFFE07D1.gpd") == before && !left_over(folder));
+  });
+}
+
+void Pausing() {
+  Check("who listens is told of a pause", [] {
+    std::string told;
+    const auto listen = [&](bool paused) { told += paused ? 'p' : 'r'; };
+    xe::Clock::SetGuestPauseListener(listen);
+    xe::Clock::SetGuestPaused(true);
+    xe::Clock::SetGuestPaused(false);
+    xe::Clock::SetGuestPaused(true);
+    xe::Clock::SetGuestPauseListener(nullptr);
+    xe::Clock::SetGuestPaused(false);
+    xe::Clock::SetGuestPaused(true);
+    xe::Clock::SetGuestPauseListener(listen);
+    return told == "rprpp";
+  });
+  Check("the console's time stands still in a pause and goes on after it", [&] {
+    const auto now = [] { return xe::Clock::QueryGuestUptimeMillis(); };
+    xe::Clock::SetGuestPaused(true);
+    const auto before = now();
+    usleep(50000);
+    const bool still = now() == before;
+    xe::Clock::SetGuestPaused(false);
+    usleep(50000);
+    return still && now() > before;
+  });
+}
+
+// With System Link off, what a game opens is for this computer only
+void Sockets(const fs::path& work) {
+  using xe::kernel::XSocket;
+  const auto place = [](XSocket* socket) {
+    sockaddr_in name = {};
+    socklen_t size = sizeof(name);
+    getsockname(int(socket->native_handle()), reinterpret_cast<sockaddr*>(&name), &size);
+    return name;
+  };
+  const auto here = [&](XSocket* socket) {
+    const sockaddr_in name = place(socket);
+    return name.sin_port && name.sin_addr.s_addr == htonl(INADDR_LOOPBACK);
+  };
+  Check("a game's sockets", [&] {
+    auto* console = Console(work / "sockets");
+    const auto open = [&](XSocket::Type type, XSocket::Protocol protocol) {
+      auto* socket = new XSocket(console);
+      if (XFAILED(socket->Initialize(XSocket::X_AF_INET, type, protocol))) {
+        std::puts("no socket");
+        std::fflush(stdout);
+        _exit(1);
+      }
+      return socket;
+    };
+    const auto datagrams = [&] { return open(XSocket::X_SOCK_DGRAM, XSocket::X_IPPROTO_UDP); };
+    xe::kernel::N_XSOCKADDR_IN to;
+    to.sin_family = AF_INET;
+    to.sin_port = 9;
+    to.sin_addr = INADDR_LOOPBACK;
+    uint8_t byte = 1;
+    int bad = 0;
+    const auto good = [&](const char* what, bool is) {
+      if (!is) {
+        std::printf("not only here: %s\n", what);
+        bad = 1;
+      }
+    };
+    auto* sends = datagrams();
+    good("one that sends", sends->SendTo(&byte, 1, 0, &to, sizeof(to)) == 1 && here(sends));
+    auto* connects = datagrams();
+    good("one that is connected", XSUCCEEDED(connects->Connect(reinterpret_cast<xe::kernel::N_XSOCKADDR*>(&to), sizeof(to))) && here(connects));
+    auto* listens = open(XSocket::X_SOCK_STREAM, XSocket::X_IPPROTO_TCP);
+    good("one that listens", XSUCCEEDED(listens->Listen(1)) && here(listens));
+    auto* bound = datagrams();
+    to.sin_addr = 0;
+    to.sin_port = 3074;
+    good("one with a port of its own", XSUCCEEDED(bound->Bind(&to, sizeof(to))) && here(bound));
+    xe::be<uint32_t> group = 0xEF010203;
+    good("one in a group", XSUCCEEDED(bound->SetOption(0, 5, &group, 4)));
+    std::ifstream groups("/proc/self/net/igmp");
+    const std::string joined{std::istreambuf_iterator<char>(groups), {}};
+    good("a group", !joined.empty() && joined.find("030201EF") == std::string::npos);
+    std::fflush(stdout);
+    _exit(bad);
+    return false;
+  });
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -530,6 +824,12 @@ int main(int argc, char** argv) {
   Achievements();
   Tables();
   Shaders(work);
+  Packages(work);
+  Replacing(work);
+  Updates();
+  Pausing();
+  Profiles(work);
+  Sockets(work);
   std::printf("files: %d passed, %d failed\n", passed, failed);
   return failed != 0;
 }

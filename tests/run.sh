@@ -142,7 +142,7 @@ done
 "$bin/xenia-pogue" settings | python3 -c 'import json, sys
 assert {s["name"] for s in json.load(sys.stdin)} == {"system_link", "lan_peers", "only_players", "player_name"}' || bad "the settings"
 mkdir "$work/files"
-"$bin/xenia-pogue-files-test" "$work/files" || bad "damaged files"
+unshare --map-current-user --keep-caps -n bash -c 'ip link set lo up; ip route add 224.0.0.0/4 dev lo; exec "$@"' - "$bin/xenia-pogue-files-test" "$work/files" || bad "damaged files"
 tests/players.py "$bin"; status=$?
 if [ $status = 77 ]; then echo "(not tried: a player each, which needs a C compiler and user namespaces)"
 elif [ $status != 0 ]; then bad "a player each"; fi

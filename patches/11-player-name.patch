@@ -1,5 +1,5 @@
 diff --git a/src/xenia/kernel/xam/user_profile.h b/src/xenia/kernel/xam/user_profile.h
-index 2fc14aa063..e065e5c99b 100644
+index 2fc14aa063..55943c44ca 100644
 --- a/src/xenia/kernel/xam/user_profile.h
 +++ b/src/xenia/kernel/xam/user_profile.h
 @@ -10,6 +10,7 @@
@@ -34,3 +34,13 @@ index 2fc14aa063..e065e5c99b 100644
  
    GpdInfoProfile dashboard_gpd_;
    std::map<uint32_t, GpdInfoTitle> games_gpd_;
+@@ -216,6 +225,9 @@ class UserProfile {
+                         std::span<const uint8_t> icon_data);
+   std::vector<uint8_t> LoadGpd(const uint32_t title_id);
+   bool WriteGpd(const uint32_t title_id);
++  // Gives a GPD that couldn't be read another name, so that the one made
++  // instead isn't written over it.
++  void KeepUnreadableGpd(const uint32_t title_id);
+   bool RemoveGpd(const uint32_t title_id);
+ };
+ 

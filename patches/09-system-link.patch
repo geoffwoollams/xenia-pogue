@@ -1,3 +1,20 @@
+diff --git a/src/xenia/net/live_directory.cc b/src/xenia/net/live_directory.cc
+index ea74d252af..40654a3894 100644
+--- a/src/xenia/net/live_directory.cc
++++ b/src/xenia/net/live_directory.cc
+@@ -285,7 +285,11 @@ bool LiveDirectory::Receive(const Context& context,
+   }
+   auto search = std::ranges::find(searches_, header->nonce, &Pending::nonce);
+   if (search != searches_.end()) {
+-    if (auto answer = directory::DecodeAnswer(keys_, frame.payload)) {
++    // No network has so many, whatever one console says.
++    constexpr size_t kMostFound = 1024;
++    if (auto answer = directory::DecodeAnswer(keys_, frame.payload);
++        answer && (search->found.size() < kMostFound ||
++                   search->found.contains(answer->id))) {
+       search->found[answer->id] = std::move(answer->description);
+     }
+   }
 diff --git a/src/xenia/net/packet_transport.cc b/src/xenia/net/packet_transport.cc
 index 43daa8137d..17c84bb04a 100644
 --- a/src/xenia/net/packet_transport.cc
