@@ -1,0 +1,102 @@
+diff --git a/src/xenia/gpu/primitive_processor.cc b/src/xenia/gpu/primitive_processor.cc
+index cf7b8c9bc0..b1f1675539 100644
+--- a/src/xenia/gpu/primitive_processor.cc
++++ b/src/xenia/gpu/primitive_processor.cc
+@@ -790,7 +790,9 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
+       CacheTransaction cache_transaction(
+           *this, CacheKey(guest_index_base, guest_draw_vertex_count,
+                           guest_index_format, guest_index_endian,
+-                          guest_primitive_reset_enabled, guest_primitive_type));
++                          guest_primitive_reset_enabled,
++                          guest_primitive_reset_index_guest_endian,
++                          guest_primitive_type));
+       if (cache_transaction.GetFoundResult()) {
+         cacheable = *cache_transaction.GetFoundResult();
+       } else {
+@@ -958,7 +960,8 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
+             CacheTransaction cache_transaction(
+                 *this, CacheKey(guest_index_base, guest_draw_vertex_count,
+                                 guest_index_format, guest_index_endian,
+-                                guest_primitive_reset_enabled));
++                                guest_primitive_reset_enabled,
++                                guest_primitive_reset_index_guest_endian));
+             if (cache_transaction.GetFoundResult()) {
+               cacheable = *cache_transaction.GetFoundResult();
+             } else {
+@@ -1016,7 +1019,8 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
+           CacheTransaction cache_transaction(
+               *this, CacheKey(guest_index_base, guest_draw_vertex_count,
+                               guest_index_format, guest_index_endian,
+-                              guest_primitive_reset_enabled));
++                              guest_primitive_reset_enabled,
++                              guest_primitive_reset_index_guest_endian));
+           if (cache_transaction.GetFoundResult()) {
+             cacheable = *cache_transaction.GetFoundResult();
+           } else {
+diff --git a/src/xenia/gpu/primitive_processor.h b/src/xenia/gpu/primitive_processor.h
+index 67252814ac..fd7a40c2a3 100644
+--- a/src/xenia/gpu/primitive_processor.h
++++ b/src/xenia/gpu/primitive_processor.h
+@@ -817,21 +817,28 @@ class PrimitiveProcessor {
+       xe::align(SharedMemory::kBufferSize, kCacheBucketSizeBytes) /
+       kCacheBucketSizeBytes;
+ 
+-  union CacheKey {
+-    uint64_t key;
+-    struct {
+-      uint32_t base;                  // 32 total
+-      uint32_t count : 16;            // 48
+-      xenos::IndexFormat format : 1;  // 49
+-      xenos::Endian endian : 2;       // 52
+-      uint32_t is_reset_enabled : 1;  // 53
+-      // kNone if not changing the type (like only processing the reset index).
+-      xenos::PrimitiveType conversion_guest_primitive_type : 6;  // 59
++  struct CacheKey {
++    union {
++      uint64_t key;
++      struct {
++        uint32_t base;                  // 32 total
++        uint32_t count : 16;            // 48
++        xenos::IndexFormat format : 1;  // 49
++        xenos::Endian endian : 2;       // 52
++        uint32_t is_reset_enabled : 1;  // 53
++        // kNone if not changing the type (like only processing the reset
++        // index).
++        xenos::PrimitiveType conversion_guest_primitive_type : 6;  // 59
++      };
+     };
++    // The conversion leaves nothing of it in the indices, so the same ones with
++    // another reset index are other primitives. 0 if reset isn't enabled.
++    uint32_t reset_index_guest_endian;
+ 
+-    CacheKey() : key(0) { static_assert_size(*this, sizeof(key)); }
++    CacheKey() : key(0), reset_index_guest_endian(0) {}
+     CacheKey(uint32_t base, uint32_t count, xenos::IndexFormat format,
+              xenos::Endian endian, bool is_reset_enabled,
++             uint32_t reset_index_guest_endian,
+              xenos::PrimitiveType conversion_guest_primitive_type =
+                  xenos::PrimitiveType::kNone) {
+       // Clear unused bits, then set each field explicitly, not via the
+@@ -844,15 +851,20 @@ class PrimitiveProcessor {
+       this->endian = endian;
+       this->is_reset_enabled = is_reset_enabled;
+       this->conversion_guest_primitive_type = conversion_guest_primitive_type;
++      this->reset_index_guest_endian =
++          is_reset_enabled ? reset_index_guest_endian : 0;
+     }
+ 
+     struct Hasher {
+       size_t operator()(const CacheKey& key) const {
+-        return std::hash<uint64_t>{}(key.key);
++        return std::hash<uint64_t>{}(
++            key.key ^ (uint64_t(key.reset_index_guest_endian) *
++                       UINT64_C(0x9E3779B97F4A7C15)));
+       }
+     };
+     bool operator==(const CacheKey& other_key) const {
+-      return key == other_key.key;
++      return key == other_key.key &&
++             reset_index_guest_endian == other_key.reset_index_guest_endian;
+     }
+ 
+     uint32_t GetSizeBytes() const {
