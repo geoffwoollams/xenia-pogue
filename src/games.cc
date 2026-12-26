@@ -276,7 +276,7 @@ xe::XLanguage SystemLanguage() {
   }
   static const std::pair<const char*, int> languages[] = {
       {"ja", 2},  {"de", 3},  {"fr", 4},  {"es", 5},  {"it", 6},     {"ko", 7},     {"zh_TW", 8}, {"zh_HK", 8},
-      {"pt", 9},  {"pl", 11}, {"ru", 12}, {"sv", 13}, {"tr", 14},    {"nb", 15},    {"no", 15},   {"nl", 16},
+      {"zh_MO", 8}, {"pt", 9},  {"pl", 11}, {"ru", 12}, {"sv", 13}, {"tr", 14},    {"nb", 15},    {"no", 15},   {"nl", 16},
       {"zh", 17},
   };
   for (const auto& [prefix, language] : languages) {
