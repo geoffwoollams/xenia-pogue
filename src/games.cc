@@ -253,11 +253,16 @@ fs::path DataFolder() {
     return folder;
   }
   const char* data = std::getenv("XDG_DATA_HOME");
-  if (data && *data == '/') {
-    return fs::path(data) / "xenia-pogue";
-  }
   const char* home = std::getenv("HOME");
-  return fs::path(home ? home : "/") / ".local/share/xenia-pogue";
+  const fs::path shared = data && *data == '/' ? fs::path(data) : fs::path(home ? home : "/") / ".local/share";
+  const fs::path folder = shared / "pogue/runnerdata/xenia-pogue";
+  // where 0.1.0 kept everything: used as long as there is something in it and the new one isn't there
+  const fs::path before = shared / "xenia-pogue";
+  std::error_code error;
+  if (!fs::exists(folder, error) && fs::is_directory(before, error) && !fs::is_empty(before, error) && !error) {
+    return before;
+  }
+  return folder;
 }
 
 xe::XLanguage SystemLanguage() {
