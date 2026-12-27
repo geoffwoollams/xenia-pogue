@@ -1,0 +1,501 @@
+diff --git a/src/xenia/kernel/xam/achievement_manager.cc b/src/xenia/kernel/xam/achievement_manager.cc
+index 4021bb7cb9..5888d3eaf8 100644
+--- a/src/xenia/kernel/xam/achievement_manager.cc
++++ b/src/xenia/kernel/xam/achievement_manager.cc
+@@ -17,6 +17,7 @@
+ #include "xenia/kernel/xam/xdbf/gpd_info.h"
+ #include "xenia/ui/audio_helper.h"
+ #include "xenia/ui/imgui_guest_notification.h"
++#include "xenia/ui/shown.h"
+ 
+ DEFINE_bool(show_achievement_notification, true,
+             "Show achievement notification on screen.", "UI");
+@@ -167,7 +168,8 @@ void AchievementManager::ShowAchievementEarnedNotification(
+     ui::AudioHelper::Instance().PlayAchievementSound();
+ 
+     // Show notification
+-    new ui::AchievementNotificationWindow(imgui_drawer, "Achievement unlocked",
++    new ui::AchievementNotificationWindow(imgui_drawer,
++                                          ui::Shown("Achievement unlocked"),
+                                           description, 0, position);
+   });
+ }
+diff --git a/src/xenia/kernel/xam/ui/create_profile_ui.cc b/src/xenia/kernel/xam/ui/create_profile_ui.cc
+index f1a304efa5..f84dd361dd 100644
+--- a/src/xenia/kernel/xam/ui/create_profile_ui.cc
++++ b/src/xenia/kernel/xam/ui/create_profile_ui.cc
+@@ -10,6 +10,7 @@
+ #include "xenia/kernel/xam/ui/create_profile_ui.h"
+ #include "xenia/emulator.h"
+ #include "xenia/kernel/xam/xam_state.h"
++#include "xenia/ui/shown.h"
+ 
+ namespace xe {
+ namespace kernel {
+@@ -24,8 +25,9 @@ CreateProfileUI::CreateProfileUI(xe::ui::ImGuiDrawer* imgui_drawer,
+ }
+ 
+ void CreateProfileUI::OnDraw(ImGuiIO& io) {
++  const std::string title = xe::ui::Shown("Create a profile");
+   if (!has_opened_) {
+-    ImGui::OpenPopup("Create Profile");
++    ImGui::OpenPopup(title.c_str());
+     has_opened_ = true;
+   }
+ 
+@@ -50,7 +52,7 @@ void CreateProfileUI::OnDraw(ImGuiIO& io) {
+   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16, 16));
+ 
+-  if (ImGui::BeginPopupModal("Create Profile", nullptr,
++  if (ImGui::BeginPopupModal(title.c_str(), nullptr,
+                              ImGuiWindowFlags_AlwaysAutoResize)) {
+     // Handle B button or Back to cancel
+     if (ImGui::IsKeyPressed(ImGuiKey_Escape) || ShouldCloseFromGamepad()) {
+@@ -78,7 +80,7 @@ void CreateProfileUI::OnDraw(ImGuiIO& io) {
+     bool valid = profile_manager->IsGamertagValid(gt);
+ 
+     ImGui::BeginDisabled(!valid);
+-    if (ImGui::Button("Create") || (enter_pressed && valid)) {
++    if (ImGui::Button(xe::ui::Shown("Create").c_str()) || (enter_pressed && valid)) {
+       bool autologin = (profile_manager->GetAccountCount() == 0);
+       profile_manager->CreateProfile(gt, autologin);
+       ImGui::CloseCurrentPopup();
+@@ -87,7 +89,7 @@ void CreateProfileUI::OnDraw(ImGuiIO& io) {
+     ImGui::EndDisabled();
+ 
+     ImGui::SameLine();
+-    if (ImGui::Button("Cancel")) {
++    if (ImGui::Button(xe::ui::Shown("Cancel").c_str())) {
+       ImGui::CloseCurrentPopup();
+       Close();
+     }
+diff --git a/src/xenia/kernel/xam/ui/game_achievements_ui.cc b/src/xenia/kernel/xam/ui/game_achievements_ui.cc
+index 712c98e86b..51bf4c2308 100644
+--- a/src/xenia/kernel/xam/ui/game_achievements_ui.cc
++++ b/src/xenia/kernel/xam/ui/game_achievements_ui.cc
+@@ -12,6 +12,7 @@
+ #include "xenia/hid/input.h"
+ #include "xenia/hid/input_system.h"
+ #include "xenia/kernel/xam/xam_state.h"
++#include "xenia/ui/shown.h"
+ 
+ namespace xe {
+ namespace kernel {
+@@ -60,7 +61,7 @@ bool GameAchievementsUI::LoadAchievementsData() {
+ 
+ std::string GameAchievementsUI::GetAchievementTitle(
+     const Achievement& achievement_entry) const {
+-  std::string title = "Secret trophy";
++  std::string title = xe::ui::Shown("Secret achievement");
+ 
+   if (achievement_entry.IsUnlocked() || show_locked_info_ ||
+       achievement_entry.flags &
+@@ -73,7 +74,7 @@ std::string GameAchievementsUI::GetAchievementTitle(
+ 
+ std::string GameAchievementsUI::GetAchievementDescription(
+     const Achievement& achievement_entry) const {
+-  std::string description = "Hidden description";
++  std::string description = xe::ui::Shown("Its description is hidden.");
+ 
+   if (achievement_entry.flags &
+       static_cast<uint32_t>(AchievementFlags::kShowUnachieved)) {
+@@ -105,24 +106,17 @@ xe::ui::ImmediateTexture* GameAchievementsUI::GetIcon(
+ 
+ std::string GameAchievementsUI::GetUnlockedTime(
+     const Achievement& achievement_entry) const {
+-  if (achievement_entry.IsUnlockedOnline()) {
++  if (achievement_entry.IsUnlockedOnline() ||
++      achievement_entry.unlock_time.is_valid()) {
+     const auto unlock_time =
+         std::chrono::system_clock::to_time_t(chrono::WinSystemClock::to_sys(
+             achievement_entry.unlock_time.to_time_point()));
+ 
+-    return fmt::format("Unlocked: Online {:%Y-%m-%d %H:%M}",
+-                       *std::localtime(&unlock_time));
++    return xe::ui::Shown(
++        "Unlocked on {date}",
++        fmt::format("{:%Y-%m-%d %H:%M}", *std::localtime(&unlock_time)));
+   }
+-
+-  if (achievement_entry.unlock_time.is_valid()) {
+-    const auto unlock_time =
+-        std::chrono::system_clock::to_time_t(chrono::WinSystemClock::to_sys(
+-            achievement_entry.unlock_time.to_time_point()));
+-
+-    return fmt::format("Unlocked: Offline ({:%Y-%m-%d %H:%M})",
+-                       *std::localtime(&unlock_time));
+-  }
+-  return fmt::format("Unlocked: Offline");
++  return xe::ui::Shown("Unlocked");
+ }
+ 
+ void GameAchievementsUI::DrawTitleAchievementInfo(
+@@ -244,7 +238,8 @@ void GameAchievementsUI::OnDraw(ImGuiIO& io) {
+                    title_name.end());
+ 
+   const std::string window_name =
+-      fmt::format("{} - Achievements###{}", title_name, window_id_);
++      fmt::format("{} - {}###{}", title_name,
++                  xe::ui::Shown("Achievements"), window_id_);
+   if (!ImGui::Begin(
+           window_name.c_str(), &dialog_open,
+           ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_HorizontalScrollbar)) {
+@@ -261,11 +256,12 @@ void GameAchievementsUI::OnDraw(ImGuiIO& io) {
+   }
+ 
+   // Checkbox - ImGui handles A button toggle natively
+-  ImGui::Checkbox("Show locked achievements information", &show_locked_info_);
++  ImGui::Checkbox(xe::ui::Shown("Show locked achievements").c_str(), &show_locked_info_);
+   ImGui::Separator();
+ 
+   if (achievements_info_.empty()) {
+-    ImGui::TextUnformatted(fmt::format("No achievements data!").c_str());
++    ImGui::TextUnformatted(
++        xe::ui::Shown("This game has no achievements.").c_str());
+   } else {
+     if (ImGui::BeginTable("", 3, ImGuiTableFlags_BordersInnerH)) {
+       for (const auto& entry : achievements_info_) {
+diff --git a/src/xenia/kernel/xam/ui/passcode_ui.cc b/src/xenia/kernel/xam/ui/passcode_ui.cc
+index dbfd82707d..e4ce037471 100644
+--- a/src/xenia/kernel/xam/ui/passcode_ui.cc
++++ b/src/xenia/kernel/xam/ui/passcode_ui.cc
+@@ -8,6 +8,7 @@
+  */
+ 
+ #include "xenia/kernel/xam/ui/passcode_ui.h"
++#include "xenia/ui/shown.h"
+ 
+ namespace xe {
+ namespace kernel {
+@@ -26,11 +27,11 @@ ProfilePasscodeUI::ProfilePasscodeUI(xe::ui::ImGuiDrawer* imgui_drawer,
+   std::memset(result_ptr, 0, sizeof(MESSAGEBOX_RESULT));
+ 
+   if (title_.empty()) {
+-    title_ = "Enter Pass Code";
++    title_ = xe::ui::Shown("Pass code");
+   }
+ 
+   if (description_.empty()) {
+-    description_ = "Enter your Xbox LIVE pass code.";
++    description_ = xe::ui::Shown("Enter your Xbox LIVE pass code.");
+   }
+ }
+ 
+@@ -75,7 +76,7 @@ void ProfilePasscodeUI::OnDraw(ImGuiIO& io) {
+     ImGui::NewLine();
+ 
+     // We write each key on close to prevent simultaneous dialogs.
+-    if (ImGui::Button("Sign In")) {
++    if (ImGui::Button(xe::ui::Shown("Sign in").c_str())) {
+       for (uint8_t i = 0; i < passcode_length; i++) {
+         result_ptr_->Passcode[i] =
+             keys_map_.at(labelled_keys_[key_indexes_[i]]);
+@@ -88,7 +89,7 @@ void ProfilePasscodeUI::OnDraw(ImGuiIO& io) {
+ 
+     ImGui::SameLine();
+ 
+-    if (ImGui::Button("Cancel")) {
++    if (ImGui::Button(xe::ui::Shown("Cancel").c_str())) {
+       Close();
+     }
+   }
+diff --git a/src/xenia/kernel/xam/ui/passcode_ui.h b/src/xenia/kernel/xam/ui/passcode_ui.h
+index ee7551ae92..f0c60e3b11 100644
+--- a/src/xenia/kernel/xam/ui/passcode_ui.h
++++ b/src/xenia/kernel/xam/ui/passcode_ui.h
+@@ -28,11 +28,11 @@ class ProfilePasscodeUI final : public XamGamepadDialog {
+   bool SelectedSignedIn() const { return selected_signed_in_; }
+ 
+  private:
+-  const char* labelled_keys_[11] = {"None", "X",  "Y",    "RB",   "LB",   "LT",
++  const char* labelled_keys_[11] = {"---",  "X",  "Y",    "RB",   "LB",   "LT",
+                                     "RT",   "Up", "Down", "Left", "Right"};
+ 
+   const std::map<std::string, uint16_t> keys_map_ = {
+-      {"None", 0},
++      {"---", 0},
+       {"X", X_BUTTON_PASSCODE},
+       {"Y", Y_BUTTON_PASSCODE},
+       {"RB", RIGHT_BUMPER_PASSCODE},
+diff --git a/src/xenia/kernel/xam/ui/signin_ui.cc b/src/xenia/kernel/xam/ui/signin_ui.cc
+index 3dd2fde507..29b2c08ae0 100644
+--- a/src/xenia/kernel/xam/ui/signin_ui.cc
++++ b/src/xenia/kernel/xam/ui/signin_ui.cc
+@@ -10,6 +10,7 @@
+ #include "xenia/kernel/xam/ui/signin_ui.h"
+ 
+ #include "xenia/kernel/xam/xam_state.h"
++#include "xenia/ui/shown.h"
+ 
+ namespace xe {
+ namespace kernel {
+@@ -24,7 +25,12 @@ SigninUI::SigninUI(xe::ui::ImGuiDrawer* imgui_drawer,
+       profile_manager_(profile_manager),
+       last_user_(last_used_slot),
+       users_needed_(users_needed),
+-      title_("Sign In") {}
++      title_(xe::ui::Shown("Sign in")) {
++  for (uint8_t slot = 0; slot < XUserMaxUserCount; ++slot) {
++    slot_data_[slot] =
++        xe::ui::Shown("Controller {n}", std::to_string(slot + 1));
++  }
++}
+ 
+ void SigninUI::OnDraw(ImGuiIO& io) {
+   bool first_draw = false;
+@@ -165,15 +171,16 @@ void SigninUI::OnDraw(ImGuiIO& io) {
+ 
+     ImGui::Spacing();
+ 
+-    if (ImGui::Button("Create Profile")) {
++    const std::string create = xe::ui::Shown("Create a profile");
++    if (ImGui::Button(create.c_str())) {
+       creating_profile_ = true;
+-      ImGui::OpenPopup("Create Profile");
++      ImGui::OpenPopup(create.c_str());
+       first_draw = true;
+     }
+     ImGui::Spacing();
+ 
+     if (creating_profile_) {
+-      if (ImGui::BeginPopupModal("Create Profile", nullptr,
++      if (ImGui::BeginPopupModal(create.c_str(), nullptr,
+                                  ImGuiWindowFlags_NoCollapse |
+                                      ImGuiWindowFlags_AlwaysAutoResize |
+                                      ImGuiWindowFlags_HorizontalScrollbar)) {
+@@ -188,7 +195,7 @@ void SigninUI::OnDraw(ImGuiIO& io) {
+         }
+ 
+         ImGui::BeginDisabled(!valid_gamertag_);
+-        if (ImGui::Button("Create")) {
++        if (ImGui::Button(xe::ui::Shown("Create").c_str())) {
+           profile_manager_->CreateProfile(std::string(gamertag_), false);
+           std::ranges::fill(gamertag_, '\0');
+           ImGui::CloseCurrentPopup();
+@@ -198,7 +205,7 @@ void SigninUI::OnDraw(ImGuiIO& io) {
+         ImGui::EndDisabled();
+         ImGui::SameLine();
+ 
+-        if (ImGui::Button("Cancel")) {
++        if (ImGui::Button(xe::ui::Shown("Cancel").c_str())) {
+           std::ranges::fill(gamertag_, '\0');
+           ImGui::CloseCurrentPopup();
+           creating_profile_ = false;
+@@ -210,7 +217,7 @@ void SigninUI::OnDraw(ImGuiIO& io) {
+       }
+     }
+ 
+-    if (ImGui::Button("OK")) {
++    if (ImGui::Button(xe::ui::Shown("OK").c_str())) {
+       std::map<uint8_t, uint64_t> profile_map;
+       for (uint32_t i = 0; i < users_needed_; i++) {
+         uint8_t slot = chosen_slots_[i];
+@@ -226,7 +233,7 @@ void SigninUI::OnDraw(ImGuiIO& io) {
+     }
+     ImGui::SameLine();
+ 
+-    if (ImGui::Button("Cancel")) {
++    if (ImGui::Button(xe::ui::Shown("Cancel").c_str())) {
+       ImGui::CloseCurrentPopup();
+       Close();
+     }
+@@ -248,7 +255,8 @@ void SigninUI::ReloadProfiles(bool first_draw) {
+ 
+   profile_data_.clear();
+   for (auto& [xuid, account] : *profiles) {
+-    profile_data_.push_back({xuid, account.GetGamertagString()});
++    profile_data_.push_back(
++        {xuid, xe::ui::ShownName(account.GetGamertagString())});
+   }
+ 
+   if (first_draw) {
+diff --git a/src/xenia/kernel/xam/ui/signin_ui.h b/src/xenia/kernel/xam/ui/signin_ui.h
+index db8dbb3210..07b7eee972 100644
+--- a/src/xenia/kernel/xam/ui/signin_ui.h
++++ b/src/xenia/kernel/xam/ui/signin_ui.h
+@@ -31,8 +31,7 @@ class SigninUI final : public XamGamepadDialog {
+ 
+   void ReloadProfiles(bool first_draw);
+ 
+-  const std::map<uint8_t, std::string> slot_data_ = {
+-      {0, "Slot 0"}, {1, "Slot 1"}, {2, "Slot 2"}, {3, "Slot 3"}};
++  std::map<uint8_t, std::string> slot_data_;
+ 
+   ProfileManager* profile_manager_ = nullptr;
+ 
+diff --git a/src/xenia/kernel/xam/xam_ui.h b/src/xenia/kernel/xam/xam_ui.h
+index cea3b80a6e..2bb59e4a35 100644
+--- a/src/xenia/kernel/xam/xam_ui.h
++++ b/src/xenia/kernel/xam/xam_ui.h
+@@ -59,15 +59,17 @@ class MessageBoxDialog : public XamGamepadDialog {
+   MessageBoxDialog(xe::ui::ImGuiDrawer* imgui_drawer,
+                    xe::hid::InputSystem* input_system, const std::string& title,
+                    const std::string& description,
+-                   std::vector<std::string> buttons, uint32_t default_button)
++                   std::vector<std::string> buttons, uint32_t default_button,
++                   bool own = false)
+       : XamGamepadDialog(imgui_drawer, input_system),
++        own_(own),
+         title_(title),
+         description_(description),
+         buttons_(std::move(buttons)),
+         default_button_(default_button),
+         chosen_button_(default_button) {
+     if (!title_.size()) {
+-      title_ = "Message Box";
++      title_ = "Xbox 360";
+     }
+   }
+ 
+@@ -84,6 +86,7 @@ class MessageBoxDialog : public XamGamepadDialog {
+   std::string GetLogResult() const override;
+ 
+  private:
++  bool own_ = false;  // Not the game's words, shown in the menu's language.
+   bool has_opened_ = false;
+   std::string title_;
+   std::string description_;
+@@ -107,7 +110,7 @@ class KeyboardInputDialog : public XamGamepadDialog {
+         text_buffer_() {
+     if (!title_.size()) {
+       if (!description_.size()) {
+-        title_ = "Keyboard Input";
++        title_ = "Xbox 360";
+       } else {
+         title_ = description_;
+         description_ = "";
+diff --git a/src/xenia/ui/imgui_dialog.cc b/src/xenia/ui/imgui_dialog.cc
+index 1b26a8314d..2b296b005f 100644
+--- a/src/xenia/ui/imgui_dialog.cc
++++ b/src/xenia/ui/imgui_dialog.cc
+@@ -16,6 +16,7 @@
+ #include "xenia/base/assert.h"
+ #include "xenia/base/logging.h"
+ #include "xenia/ui/imgui_drawer.h"
++#include "xenia/ui/shown.h"
+ 
+ namespace xe {
+ namespace ui {
+@@ -107,11 +108,10 @@ class MessageBoxDialog final : public ImGuiDialog {
+     }
+     if (ImGui::BeginPopupModal(title_.c_str(), nullptr,
+                                ImGuiWindowFlags_AlwaysAutoResize)) {
+-      char* text = const_cast<char*>(body_.c_str());
+-      ImGui::InputTextMultiline(
+-          "##body", text, body_.size() + 1, ImVec2(600, 0),
+-          ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_ReadOnly);
+-      if (ImGui::Button("OK")) {
++      ImGui::PushTextWrapPos(600.0f);
++      ImGui::TextUnformatted(Shown(body_).c_str());
++      ImGui::PopTextWrapPos();
++      if (ImGui::Button(Shown("OK").c_str())) {
+         ImGui::CloseCurrentPopup();
+         Close();
+       }
+diff --git a/src/xenia/ui/imgui_drawer.cc b/src/xenia/ui/imgui_drawer.cc
+index 3bad143e9e..81cfdf8adb 100644
+--- a/src/xenia/ui/imgui_drawer.cc
++++ b/src/xenia/ui/imgui_drawer.cc
+@@ -23,6 +23,7 @@
+ #include "xenia/ui/imgui_dialog.h"
+ #include "xenia/ui/imgui_notification.h"
+ #include "xenia/ui/resources.h"
++#include "xenia/ui/shown.h"
+ #include "xenia/ui/ui_event.h"
+ #include "xenia/ui/window.h"
+ 
+@@ -372,6 +373,9 @@ static bool IsFontFileLoadable(const std::filesystem::path& path) {
+          stbtt_InitFont(&font_info, font_data->data(), font_offset);
+ }
+ 
++// Left to add_letters.
++static const ImWchar kPrivateUse[] = {0xE000, 0xF8FF, 0};
++
+ bool ImGuiDrawer::LoadCustomFont(ImGuiIO& io, ImFontConfig& font_config,
+                                  float font_size) {
+   ImFont* font = nullptr;
+@@ -500,6 +504,7 @@ bool ImGuiDrawer::LoadJapaneseFont(ImGuiIO& io, float font_size) {
+   jp_font_config.OversampleH = jp_font_config.OversampleV = 2;
+   jp_font_config.PixelSnapH = true;
+   jp_font_config.RasterizerMultiply = 1.15f;
++  jp_font_config.GlyphExcludeRanges = add_letters ? kPrivateUse : nullptr;
+   ImFont* font = io.Fonts->AddFontFromMemoryTTF(
+       const_cast<unsigned char*>(
+           xe::ui::embedded_font::MPLUS1p_Regular_ttf_data),
+@@ -521,6 +526,7 @@ void ImGuiDrawer::InitializeFonts(const float font_size) {
+   font_config.PixelSnapH = true;
+   // Dear ImGui 1.92+ draws glyphs lighter; restore the earlier weight.
+   font_config.RasterizerMultiply = 1.15f;
++  font_config.GlyphExcludeRanges = add_letters ? kPrivateUse : nullptr;
+ 
+   bool is_font_loaded = LoadCustomFont(io, font_config, font_size);
+   if (!is_font_loaded) {
+@@ -534,6 +540,9 @@ void ImGuiDrawer::InitializeFonts(const float font_size) {
+   }
+ 
+   LoadJapaneseFont(io, font_size);
++  if (add_letters) {
++    add_letters(io.Fonts, font_size);
++  }
+ }
+ 
+ void ImGuiDrawer::UpdateTexture(ImTextureData* texture) {
+diff --git a/src/xenia/ui/imgui_guest_notification.cc b/src/xenia/ui/imgui_guest_notification.cc
+index 529088bbc0..191d48bfbc 100644
+--- a/src/xenia/ui/imgui_guest_notification.cc
++++ b/src/xenia/ui/imgui_guest_notification.cc
+@@ -7,7 +7,9 @@
+  ******************************************************************************
+  */
+ 
++#include <algorithm>
+ #include <cmath>
++#include <string>
+ 
+ #include "xenia/base/logging.h"
+ #include "xenia/base/platform.h"
+@@ -91,10 +93,6 @@ void AchievementNotificationWindow::OnDraw(ImGuiIO& io) {
+     return;
+   }
+ 
+-  const std::string longest_notification_text_line{
+-      GetTitle().size() > GetDescription().size() ? GetTitle()
+-                                                  : GetDescription()};
+-
+   const ImVec2 screen_size = io.DisplaySize;
+   const float window_scale =
+       std::fminf(screen_size.x / default_drawing_resolution.x,
+@@ -104,7 +102,9 @@ void AchievementNotificationWindow::OnDraw(ImGuiIO& io) {
+   const float font_size = default_font_size * default_notification_text_scale;
+   ImGui::PushFont(nullptr, font_size);
+   const ImVec2 text_size =
+-      ImGui::CalcTextSize(longest_notification_text_line.c_str());
++      ImVec2(std::max(ImGui::CalcTextSize(std::string(GetTitle()).c_str()).x,
++                      ImGui::CalcTextSize(std::string(GetDescription()).c_str()).x),
++             0.0f);
+   ImGui::PopFont();
+ 
+   const ImVec2 final_notification_size =
+@@ -170,10 +170,6 @@ void XNotifyWindow::OnDraw(ImGuiIO& io) {
+     return;
+   }
+ 
+-  const std::string longest_notification_text_line{
+-      GetTitle().size() > GetDescription().size() ? GetTitle()
+-                                                  : GetDescription()};
+-
+   const ImVec2 screen_size = io.DisplaySize;
+   const float window_scale =
+       std::fminf(screen_size.x / default_drawing_resolution.x,
+@@ -183,7 +179,9 @@ void XNotifyWindow::OnDraw(ImGuiIO& io) {
+   const float font_size = default_font_size * default_notification_text_scale;
+   ImGui::PushFont(nullptr, font_size);
+   const ImVec2 text_size =
+-      ImGui::CalcTextSize(longest_notification_text_line.c_str());
++      ImVec2(std::max(ImGui::CalcTextSize(std::string(GetTitle()).c_str()).x,
++                      ImGui::CalcTextSize(std::string(GetDescription()).c_str()).x),
++             0.0f);
+   ImGui::PopFont();
+ 
+   const ImVec2 final_notification_size =

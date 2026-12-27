@@ -31,6 +31,7 @@
 #include "third_party/utfcpp/source/utf8.h"
 #include "watch.h"
 #include "window.h"
+#include "words.h"
 #include "xenia/apu/sdl/sdl_audio_system.h"
 #include "xenia/apu/apu_flags.h"
 #include "xenia/base/clock.h"
@@ -192,6 +193,7 @@ class Game {
     const fs::path data = DataFolder();
     emulator_ = std::make_unique<xe::Emulator>("", data, data / "content", data / "cache_host");
     window_ = xe::ui::Window::Create(*context_, name, 1280, 720);
+    TranslateWindows();
     drawer_ = std::make_unique<xe::ui::ImGuiDrawer>(window_.get(), 1);
     window_->AddListener(&listener_);
     if (!window_->Open()) {

@@ -14,6 +14,7 @@ add_executable(xenia-pogue
   ${CMAKE_CURRENT_LIST_DIR}/names.c
   ${CMAKE_CURRENT_LIST_DIR}/watch.cc
   ${CMAKE_CURRENT_LIST_DIR}/window.cc
+  ${CMAKE_CURRENT_LIST_DIR}/words.cc
 )
 target_compile_definitions(xenia-pogue PRIVATE XENIA_POGUE_VERSION="${XENIA_POGUE_VERSION}")
 target_include_directories(xenia-pogue PRIVATE ${PROJECT_SOURCE_DIR}/third_party/rapidjson/include)

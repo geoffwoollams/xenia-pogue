@@ -554,6 +554,31 @@ index b31f4725d7..ba4d770fa8 100644
  
    // On Windows, SDL's joystick subsystem creates a hidden device-notification
    // window (WM_DEVICECHANGE + raw-input dispatch) on whichever thread inits
+diff --git a/src/xenia/kernel/xboxkrnl/xboxkrnl_debug.cc b/src/xenia/kernel/xboxkrnl/xboxkrnl_debug.cc
+index be457ab977..0723d02b72 100644
+--- a/src/xenia/kernel/xboxkrnl/xboxkrnl_debug.cc
++++ b/src/xenia/kernel/xboxkrnl/xboxkrnl_debug.cc
+@@ -1876,15 +1876,11 @@ void KeBugCheckEx_entry(dword_t code, dword_t param1, dword_t param2,
+   auto* display_window = emulator->display_window();
+   auto* imgui_drawer = emulator->imgui_drawer();
+   if (display_window && imgui_drawer) {
+-    auto dlg_msg = fmt::format(
+-        "The guest kernel has crashed (KeBugCheck).\n\n{}\n\n"
+-        "The faulting thread has been suspended.",
+-        msg);
+-    display_window->app_context().CallInUIThreadSynchronous(
+-        [imgui_drawer, &dlg_msg]() {
+-          xe::ui::ImGuiDialog::ShowMessageBox(imgui_drawer,
+-                                              "Guest Kernel Crash", dlg_msg);
+-        });
++    display_window->app_context().CallInUIThreadSynchronous([imgui_drawer]() {
++      xe::ui::ImGuiDialog::ShowMessageBox(
++          imgui_drawer, "Xbox 360",
++          "The game crashed. Quit it and start it again.");
++    });
+   }
+ 
+   if (current_thread) {
 diff --git a/src/xenia/kernel/xboxkrnl/xboxkrnl_modules.cc b/src/xenia/kernel/xboxkrnl/xboxkrnl_modules.cc
 index 1abd9926f6..a71dd2738f 100644
 --- a/src/xenia/kernel/xboxkrnl/xboxkrnl_modules.cc

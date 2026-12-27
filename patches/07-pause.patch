@@ -216,10 +216,18 @@ index 7a9185cf46..136a01fd7a 100644
    // Per-CPU dispatch state, each driven by its own host thread. Ready and
    // blocked fibers are intrusive FIFOs linked through
 diff --git a/src/xenia/kernel/kernel_state.cc b/src/xenia/kernel/kernel_state.cc
-index ecd415310a..4fd181e550 100644
+index ecd415310a..8447afbb93 100644
 --- a/src/xenia/kernel/kernel_state.cc
 +++ b/src/xenia/kernel/kernel_state.cc
-@@ -92,6 +92,7 @@ KernelState::KernelState(Emulator* emulator)
+@@ -39,6 +39,7 @@
+ #include "xenia/kernel/xthread.h"
+ #include "xenia/kernel/xtimer.h"
+ #include "xenia/ui/imgui_host_notification.h"
++#include "xenia/ui/shown.h"
+ 
+ #include "third_party/mbedtls/include/mbedtls/sha1.h"
+ 
+@@ -92,6 +93,7 @@ KernelState::KernelState(Emulator* emulator)
  }
  
  KernelState::~KernelState() {
@@ -227,7 +235,7 @@ index ecd415310a..4fd181e550 100644
    // Before anything a timer callback touches goes away.
    XTimer::CancelAll();
  
-@@ -267,6 +268,15 @@ const std::unique_ptr<xam::SpaInfo> KernelState::module_xdbf(
+@@ -267,6 +269,15 @@ const std::unique_ptr<xam::SpaInfo> KernelState::module_xdbf(
    if (XSUCCEEDED(exec_module->GetSection(
            fmt::format("{:08X}", exec_module->title_id()).c_str(),
            &resource_data, &resource_size))) {
@@ -243,7 +251,20 @@ index ecd415310a..4fd181e550 100644
      return std::make_unique<xam::SpaInfo>(std::span<uint8_t>(
          memory()->TranslateVirtual(resource_data), resource_size));
    }
-@@ -1548,8 +1558,6 @@ uint32_t KernelState::CreateKeTimestampBundle() {
+@@ -998,8 +1009,10 @@ X_RESULT KernelState::ApplyTitleUpdate(
+     }
+     emulator_->display_window()->app_context().CallInUIThread([&]() {
+       new xe::ui::HostNotificationWindow(
+-          emulator_->imgui_drawer(), "Warning!",
+-          "Title Update signature doesn't match. Skipping its application!", 0);
++          emulator_->imgui_drawer(), "Xbox 360",
++          xe::ui::Shown("The update installed for this game doesn't fit it and "
++                        "is left out."),
++          0);
+     });
+     return X_STATUS_SUCCESS;
+   }
+@@ -1548,8 +1561,6 @@ uint32_t KernelState::CreateKeTimestampBundle() {
    // Check again under lock - should have been initialized during boot
    if (ke_timestamp_bundle_ptr_) {
      // Already initialized during InitializeKernelGuestGlobals
@@ -252,7 +273,7 @@ index ecd415310a..4fd181e550 100644
      return ke_timestamp_bundle_ptr_;
    }
  
-@@ -2077,10 +2085,16 @@ void KernelState::InitializeKernelGuestGlobals() {
+@@ -2077,10 +2088,16 @@ void KernelState::InitializeKernelGuestGlobals() {
  
    ke_timestamp_bundle_ptr_ = pKeTimeStampBundle;
  
