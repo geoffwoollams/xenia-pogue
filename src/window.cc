@@ -8,8 +8,10 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <iterator>
 
 #include "menu.h"
+#include "watch.h"
 #include "xenia/base/logging.h"
 #include "xenia/ui/menu_item.h"
 #include "xenia/ui/surface_gnulinux.h"
@@ -35,6 +37,9 @@ bool only_players = false;
 bool has_keyboard = true;
 Menu* menu = nullptr;
 GameWindow* game_window = nullptr;
+
+// The title bar's button to close, for WantsOut
+std::atomic<float> close_left{0}, close_height{0};
 
 // Our window in another program's, once it is there
 ::Window inside_as = 0;
@@ -352,6 +357,62 @@ int GameWindow::NextUpdate() const {
   return std::min(menu->NextUpdate(), 100);
 }
 
+bool GameWindow::WantsOut(uint64_t stuck) {
+  constexpr uint64_t kFrozen = 10000;  // no disk or driver takes that long, so the menu won't open any more
+  constexpr uint64_t kForMenu = 2500;
+  static SDL_Event events[256];
+  if (SDL_HasEvent(SDL_EVENT_QUIT) || SDL_HasEvent(SDL_EVENT_WINDOW_CLOSE_REQUESTED) || window_gone) {
+    return true;
+  }
+  const auto waiting = [](uint32_t type, uint32_t last) {
+    return std::max(0, SDL_PeepEvents(events, int(std::size(events)), SDL_PEEKEVENT, type, last));
+  };
+  if (!game_window) {
+    return false;
+  }
+  if (has_keyboard) {
+    const float density = SDL_GetWindowPixelDensity(game_window->window_);
+    for (int i = 0, count = waiting(SDL_EVENT_MOUSE_BUTTON_UP, SDL_EVENT_MOUSE_BUTTON_UP); i < count; ++i) {
+      const SDL_MouseButtonEvent& button = events[i].button;
+      if (button.button == SDL_BUTTON_LEFT && button.x * density >= close_left && button.y * density < close_height) {
+        return true;
+      }
+    }
+  }
+  if (stuck < kFrozen) {
+    return false;
+  }
+  // What opens the menu, where quitting is
+  const uint64_t now = SDL_GetTicksNS();
+  const auto waited = [now](uint64_t at) { return now >= at + kForMenu * 1'000'000; };
+  if (has_keyboard) {
+    for (int i = 0, count = waiting(SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_DOWN); i < count; ++i) {
+      const SDL_KeyboardEvent& key = events[i].key;
+      if (key.scancode == SDL_SCANCODE_ESCAPE && key.mod & SDL_KMOD_SHIFT && waited(key.timestamp)) {
+        return true;
+      }
+    }
+  }
+  struct {
+    SDL_JoystickID id;
+    unsigned buttons;
+  } held[16] = {};
+  for (int i = 0, count = waiting(SDL_EVENT_GAMEPAD_BUTTON_DOWN, SDL_EVENT_GAMEPAD_BUTTON_UP); i < count; ++i) {
+    const SDL_GamepadButtonEvent& button = events[i].gbutton;
+    const unsigned bit = button.button == SDL_GAMEPAD_BUTTON_BACK ? 1 : button.button == SDL_GAMEPAD_BUTTON_EAST ? 2 : 0;
+    const auto pad = std::find_if(std::begin(held), std::end(held), [&](const auto& each) { return !each.id || each.id == button.which; });
+    if (!bit || pad == std::end(held)) {
+      continue;
+    }
+    pad->id = button.which;
+    pad->buttons = button.down ? pad->buttons | bit : pad->buttons & ~bit;
+    if (pad->buttons == 3 && waited(button.timestamp)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void GameWindow::Update() {
   // Nobody but xenia's input opens them, and only those that are a player's
   std::erase_if(new_pads_, [](SDL_JoystickID id) {
@@ -365,6 +426,9 @@ void GameWindow::Update() {
     return true;
   });
   menu->Update();
+  float left;
+  close_height = menu->CloseButton(int(GetActualPhysicalWidth()), left);
+  close_left = left;
   UpdateFocus();
   const uint64_t now = SDL_GetTicks();
   if (uint64_t at = paint_at_; at && now >= at) {
@@ -372,6 +436,7 @@ void GameWindow::Update() {
     paint_requested_ = true;
   }
   if (paint_requested_.exchange(false) && HasSurface()) {
+    const watch::Away away;
     OnPaint(true);
   }
   if (!mouse_hidden_ && focused_ && now - mouse_moved_at_ > kMouseIdleMs) {
@@ -396,6 +461,7 @@ void GameWindow::UpdateSize() {
   int width = 0, height = 0;
   SDL_GetWindowSizeInPixels(window_, &width, &height);
   WindowDestructionReceiver receiver(this);
+  const watch::Away away;
   OnActualSizeUpdate(width, height, receiver);
 }
 

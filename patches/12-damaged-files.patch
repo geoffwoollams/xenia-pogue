@@ -1575,6 +1575,122 @@ index 8bb8015372..62800663b5 100644
    const std::filesystem::path new_host_path =
        static_cast<HostPathEntry*>(new_parent)->host_path_ / xe::to_path(name);
  
+diff --git a/src/xenia/vfs/devices/host_path_file.cc b/src/xenia/vfs/devices/host_path_file.cc
+index faa6a4c1c0..692a59370b 100644
+--- a/src/xenia/vfs/devices/host_path_file.cc
++++ b/src/xenia/vfs/devices/host_path_file.cc
+@@ -10,16 +10,51 @@
+ #include "xenia/vfs/devices/host_path_file.h"
+ 
+ #include <algorithm>
++#include <atomic>
++#include <chrono>
+ 
++#include "xenia/vfs/device.h"
+ #include "xenia/vfs/devices/host_path_entry.h"
+ 
+ namespace xe {
+ namespace vfs {
+ 
++namespace {
++// How long after its last write a game may still be saving, in milliseconds:
++// with a file of it open, and between two files.
++constexpr uint64_t kSavingOpen = 500;
++constexpr uint64_t kSavingBetween = 150;
++std::atomic<uint32_t> writes_now{0};
++std::atomic<uint32_t> unfinished_files{0};
++std::atomic<uint64_t> last_written{0};
++}  // namespace
++
++uint64_t HostPathFile::SavingClock() {
++  return std::chrono::duration_cast<std::chrono::milliseconds>(
++             std::chrono::steady_clock::now().time_since_epoch())
++      .count();
++}
++
++bool HostPathFile::HasUnfinished() { return unfinished_files != 0; }
++
++bool HostPathFile::IsSaving(uint64_t since) {
++  if (writes_now) {
++    return true;
++  }
++  const uint64_t last = last_written, now = SavingClock();
++  if (!last) {
++    return false;
++  }
++  return HasUnfinished() ? now < std::max(last, since) + kSavingOpen
++                         : now < last + kSavingBetween;
++}
++
+ HostPathFile::HostPathFile(
+     uint32_t file_access, HostPathEntry* entry,
+     std::unique_ptr<xe::filesystem::FileHandle> file_handle)
+-    : File(file_access, entry), file_handle_(std::move(file_handle)) {
++    : File(file_access, entry),
++      file_handle_(std::move(file_handle)),
++      may_be_save_(entry->device()->mount_path() != "\\CACHE") {
+   entry->RetainFile();
+ }
+ 
+@@ -27,6 +62,10 @@ HostPathFile::~HostPathFile() {
+   // Closed first, or a delete on Windows can leave the name in place until
+   // this handle closes.
+   file_handle_.reset();
++  if (written_) {
++    last_written = SavingClock();
++    --unfinished_files;
++  }
+   entry_->ReleaseFile();
+ }
+ 
+@@ -62,8 +101,20 @@ X_STATUS HostPathFile::WriteSync(std::span<const uint8_t> buffer,
+     return X_STATUS_ACCESS_DENIED;
+   }
+ 
+-  if (file_handle_->Write(byte_offset, buffer.data(), buffer.size(),
+-                          out_bytes_written)) {
++  if (may_be_save_) {
++    ++writes_now;
++    if (!written_) {
++      written_ = true;
++      ++unfinished_files;
++    }
++  }
++  const bool written = file_handle_->Write(byte_offset, buffer.data(),
++                                           buffer.size(), out_bytes_written);
++  if (may_be_save_) {
++    last_written = SavingClock();
++    --writes_now;
++  }
++  if (written) {
+     // A write past the end grows the size the entry reports, which a
+     // directory listing reads without asking the host.
+     auto entry = static_cast<HostPathEntry*>(entry_);
+diff --git a/src/xenia/vfs/devices/host_path_file.h b/src/xenia/vfs/devices/host_path_file.h
+index 1149d17336..2291c2c9b7 100644
+--- a/src/xenia/vfs/devices/host_path_file.h
++++ b/src/xenia/vfs/devices/host_path_file.h
+@@ -36,8 +36,20 @@ class HostPathFile : public File {
+   X_STATUS SetTimes(uint64_t create_timestamp, uint64_t access_timestamp,
+                     uint64_t write_timestamp) override;
+ 
++  // Whether a game seems to be in the middle of saving: something is being
++  // written right now, or was a moment ago to a file it hasn't closed yet. A
++  // moment ago counts from |since| if that is later (in milliseconds, as from
++  // SavingClock). Takes no lock.
++  static bool IsSaving(uint64_t since);
++  // Whether it has written to a file it hasn't closed yet.
++  static bool HasUnfinished();
++  static uint64_t SavingClock();
++
+  private:
+   std::unique_ptr<xe::filesystem::FileHandle> file_handle_;
++  // What is in the console's cache isn't a save.
++  const bool may_be_save_;
++  bool written_ = false;
+ };
+ 
+ }  // namespace vfs
 diff --git a/src/xenia/vfs/devices/xcontent_devices/stfs_container_device.cc b/src/xenia/vfs/devices/xcontent_devices/stfs_container_device.cc
 index 8bb2e8aed9..ded19a47bd 100644
 --- a/src/xenia/vfs/devices/xcontent_devices/stfs_container_device.cc

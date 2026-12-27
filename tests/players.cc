@@ -1,5 +1,5 @@
 // A copy of the program with a window, the menu and the controllers but no game, for tests/players.py and tests/part.py: says what it hears.
-// usage: xenia-pogue-players-test [--only-players] [--stuck] [--player DEVICE=N]... [--log FILE]    SDL_VIDEO_DRIVER=dummy needs no display
+// usage: xenia-pogue-players-test [--only-players] [--stuck] [--frozen] [--player DEVICE=N]... [--log FILE]    SDL_VIDEO_DRIVER=dummy needs no display
 #include <signal.h>
 #include <sys/prctl.h>
 #include <unistd.h>
@@ -49,12 +49,14 @@ int main(int argc, char** argv) {
   signal(SIGUSR1, [](int) { type_keys = 1; });
   signal(SIGUSR2, [](int) { type_window_keys = 1; });
   std::string players, log;
-  bool only = false, stuck = false;
+  bool only = false, stuck = false, frozen = false;
   for (int i = 1; i < argc; ++i) {
     if (std::string(argv[i]) == "--only-players") {
       only = true;
     } else if (std::string(argv[i]) == "--stuck") {
       stuck = true;
+    } else if (std::string(argv[i]) == "--frozen") {
+      frozen = true;
     } else if (std::string(argv[i]) == "--player" && i + 1 < argc) {
       players += std::string(argv[++i]) + ";";
     } else if (std::string(argv[i]) == "--log" && i + 1 < argc) {
@@ -98,7 +100,7 @@ int main(int argc, char** argv) {
   };
   const bool keyboard = xe::hid::DeviceWanted("keyboard");
   pogue::GameWindow::SetApp("test", "test", true, &menu, only, keyboard);
-  pogue::watch::Start();
+  pogue::watch::Start({nullptr, pogue::GameWindow::WantsOut});
   if (!SDL_Init(SDL_INIT_VIDEO)) {
     return 1;
   }
@@ -177,6 +179,13 @@ int main(int argc, char** argv) {
     }
   };
   std::printf("ready, %s\n", SDL_GetKeyboardFocus() ? "in front" : "not in front");
+  if (frozen) {
+    // As when a picture doesn't get done: whether the window is closed is seen by another thread
+    const pogue::watch::Away away;
+    for (;;) {
+      pause();
+    }
+  }
   if (stuck) {
     // As when the graphics card doesn't give the next picture
     for (;;) {

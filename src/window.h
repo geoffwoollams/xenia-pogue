@@ -42,6 +42,8 @@ class GameWindow final : public xe::ui::Window {
   void HandleEvent(const SDL_Event& event);
   // How many milliseconds may pass before Update
   int NextUpdate() const;
+  // For another thread, while this one is stuck in a picture (watch.h): whether the player wants out, by events that wait
+  static bool WantsOut(uint64_t stuck);
   // Between events: paints if asked to, and hides an idle mouse pointer
   void Update();
   bool GetMousePosition(int32_t& x, int32_t& y) const override;

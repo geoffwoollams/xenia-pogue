@@ -32,6 +32,8 @@ class Menu final : public xe::ui::UIDrawer {
   // Whether the game must not see it
   bool HandleEvent(const SDL_Event& event) { return pogue_overlay_sdl3_event(helper_, &event); }
   bool HasInput() const { return pogue_overlay_has_input(overlay_); }
+  // Where the title bar's button to close is, from that far to the right end and up to that height. Nothing without one
+  float CloseButton(int width, float& left) const;
 
   // Between events: makes the pictures, and has them painted if they changed
   void Update();

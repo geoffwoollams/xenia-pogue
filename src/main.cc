@@ -7,6 +7,7 @@
 
 #include <cstdio>
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
@@ -56,6 +57,7 @@
 #include "xenia/ui/imgui_drawer.h"
 #include "xenia/ui/immediate_drawer.h"
 #include "xenia/ui/presenter.h"
+#include "xenia/vfs/devices/host_path_file.h"
 
 DECLARE_int32(draw_resolution_scale_x);
 DECLARE_int32(network_tunnel_port);
@@ -164,6 +166,9 @@ void ApplySettings(const std::vector<std::string>& more) {
   cvar::ParseLaunchArguments(count, values, "", {});
 }
 
+// When a game that was paused went on, to finish what it was saving
+std::atomic<uint64_t> saving_since{0};
+
 class Game {
  public:
   explicit Game(Launch launch) : launch_(std::move(launch)) {}
@@ -180,7 +185,7 @@ class Game {
     menu_->on_update = [this] { Pause(); };
     const bool keyboard = xe::hid::DeviceWanted("keyboard");
     GameWindow::SetApp(name.c_str(), "pogue", launch_.windowed, menu_.get(), launch_.only_players, keyboard);
-    watch::Start();
+    watch::Start({[] { return xe::vfs::HostPathFile::IsSaving(saving_since); }, GameWindow::WantsOut});
     if (!SDL_Init(SDL_INIT_VIDEO)) {
       PrintError(fmt::format("no window could be opened: {}", SDL_GetError()));
       return 1;
@@ -208,11 +213,13 @@ class Game {
     std::thread(&Game::Emulate, this).detach();
     context_->Run();
     watch::Ending();
+    FinishSaves();
     // (with a window to draw in, the graphics are there until this thread lets go of them)
     if (presenter_) {
       emulator_->graphics_system()->command_processor()->SaveDriverCache();
     }
-    // As xenia does: its threads can't all be stopped, and what games save is already on disk
+    watch::Ending();
+    // As xenia does: its threads can't all be stopped
     xe::FlushLog();
     std::quick_exit(0);
   }
@@ -343,6 +350,8 @@ class Game {
       return;
     }
     paused_ = pause;
+    // Threads of the game may hold what this waits for
+    const watch::Away away;
     xe::Clock::SetGuestPaused(pause);
     xe::hid::InputSystem* input = emulator_->input_system();
     if (pause && input) {
@@ -351,6 +360,19 @@ class Game {
         xe::hid::X_INPUT_VIBRATION still = {};
         input->SetState(player, &still);
       }
+    }
+  }
+
+  // A game in the middle of saving gets to the end of it, unless it is one that always writes. In a pause it hasn't gone on
+  void FinishSaves() {
+    constexpr uint64_t kLongest = 3000;
+    const uint64_t start = xe::vfs::HostPathFile::SavingClock();
+    if (paused_ && xe::vfs::HostPathFile::HasUnfinished()) {
+      saving_since = start;
+      xe::Clock::SetGuestPaused(false);
+    }
+    while (xe::vfs::HostPathFile::IsSaving(saving_since) && xe::vfs::HostPathFile::SavingClock() - start < kLongest) {
+      SDL_Delay(5);
     }
   }
 
@@ -377,8 +399,11 @@ class Game {
   // The game's picture alone, where the desktop keeps screenshots
   bool TakeScreenshot() {
     xe::ui::RawImage image;
-    if (!presenter_ || !presenter_->CaptureGuestOutput(image) || !image.width || !image.height) {
-      return false;
+    {
+      const watch::Away away;
+      if (!presenter_ || !presenter_->CaptureGuestOutput(image) || !image.width || !image.height) {
+        return false;
+      }
     }
     const char* folder = SDL_GetUserFolder(SDL_FOLDER_SCREENSHOTS);
     if (!folder) {

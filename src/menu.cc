@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 
+#include "watch.h"
 #include "window.h"
 #include "xenia/base/logging.h"
 
@@ -53,6 +54,13 @@ void Menu::SetIcon(SDL_Surface* icon) {
                         pixels.data(), icon->w * 4)) {
     pogue_overlay_set_icon(overlay_, icon->w, icon->h, pixels.data());
   }
+}
+
+float Menu::CloseButton(int width, float& left) const {
+  constexpr float kBar = 32, kButton = 46;  // before the bar's scale
+  const float bar = float(pogue_overlay_bar_height(overlay_));
+  left = float(width) - bar * kButton / kBar;
+  return bar > 0 && pogue_overlay_spot(overlay_, float(width) - 2, bar / 2) == POGUE_OVERLAY_SPOT_BUTTON ? bar : 0;
 }
 
 bool Menu::Upload(Layer& layer, const PogueOverlayLayer& from) {
@@ -108,6 +116,8 @@ void Menu::Update() {
   if (!presenter_ || !drawer_) {
     return;
   }
+  // What is drawn with may have to wait for the graphics card
+  const watch::Away away;
   int x, y, width, height;
   pogue_overlay_picture_rect(overlay_, &x, &y, &width, &height);
   auto paint = presenter_->GetGuestOutputPaintConfigFromUIThread();

@@ -170,7 +170,8 @@ check('ends in order with the window it is in', part.until(copy.over, 10) and co
       part.until(lambda: copy.said('closed'), 1), copy.program.returncode, copy.lines)
 
 part = Part(960, 540)
-for signal_, args, least, most in ((signal.SIGTERM, [], 0, 2.5), (signal.SIGINT, [], 0, 2.5), (signal.SIGTERM, ['--stuck'], 2.5, 6)):
+for signal_, args, least, most in ((signal.SIGTERM, [], 0, 2.5), (signal.SIGINT, [], 0, 2.5), (signal.SIGHUP, [], 0, 2.5),
+                                   (signal.SIGTERM, ['--stuck'], 1.5, 5), (signal.SIGTERM, ['--frozen'], 1.5, 5)):
     copy = Copy(part.id, *args)
     check('starts to be ended', part.until(lambda: copy.said('ready')), copy.lines)
     began = time.time()
@@ -178,6 +179,17 @@ for signal_, args, least, most in ((signal.SIGTERM, [], 0, 2.5), (signal.SIGINT,
     ended = part.until(copy.over, 10)
     took = time.time() - began
     check(f'ends by {signal_.name} {" ".join(args)}', ended and copy.program.returncode == 0 and least <= took <= most, copy.program.returncode, took)
+
+copy = Copy(part.id, '--frozen')
+check('starts to be frozen', part.until(lambda: copy.said('ready')), copy.lines)
+time.sleep(4)
+part.work()
+check('a picture that takes long is no reason to end', not copy.over(), copy.program.returncode)
+began = time.time()
+X.XDestroyWindow(display, part.id)
+ended = part.until(copy.over, 12)
+took = time.time() - began
+check('ends with its window while frozen', ended and copy.program.returncode == 0 and 1.5 <= took <= 6, copy.program.returncode, took)
 
 for parent in 'window', '99999999':
     copy = Copy(parent)
