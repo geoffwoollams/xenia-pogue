@@ -24,7 +24,7 @@ save 04-chosen-patches.patch 'src/xenia/patcher/*.cc'
 save 05-no-internet.patch 'src/xenia/kernel/xam/*.cc' ':!src/xenia/kernel/xam/xdbf' ':!src/xenia/kernel/xam/user_profile.cc' ':!src/xenia/kernel/xam/ui' ':!src/xenia/kernel/xam/achievement_manager.cc' src/xenia/kernel/xsocket.cc
 save 11-player-name.patch src/xenia/kernel/xam/user_profile.h
 save 09-system-link.patch 'src/xenia/net/*.cc' 'src/xenia/net/*.h'
-save 10-framebuffers.patch src/xenia/gpu/vulkan/vulkan_render_target_cache.cc src/xenia/gpu/vulkan/vulkan_render_target_cache.h
+save 10-framebuffers.patch src/xenia/gpu/edram_transfer_shader.cc src/xenia/gpu/edram_transfer_shader.h src/xenia/gpu/gpu_flags.cc src/xenia/gpu/gpu_flags.h src/xenia/gpu/vulkan/vulkan_render_target_cache.cc src/xenia/gpu/vulkan/vulkan_render_target_cache.h
 save 12-damaged-files.patch src/xenia/base/mapped_memory.h src/xenia/cpu/lzx.cc src/xenia/cpu/xex_module.cc src/xenia/cpu/xex_module.h src/xenia/gpu/shader_storage.h src/xenia/kernel/user_module.cc src/xenia/kernel/util src/xenia/kernel/xam/xdbf src/xenia/kernel/xam/user_profile.cc src/xenia/vfs
 save 13-index-upload.patch src/xenia/gpu/vulkan/vulkan_primitive_processor.cc
 save 14-devices.patch third_party/SDL3/src/core/linux/SDL_udev.c
