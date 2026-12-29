@@ -24,6 +24,9 @@ xenia-pogue launch "My Game.iso"
 It takes a disc image (`.iso`, `.zar`), a folder with a `default.xex` in it, or a Games on Demand or Xbox Live Arcade package.
 F11 or Alt+Enter goes in and out of full screen.
 
+`xenia-pogue update` gets the newest release and puts it in place of this one; saves and settings stay. Pogue updates
+the copy it has by itself.
+
 The [wiki](https://github.com/geoffwoollams/xenia-pogue/wiki) has the rest:
 
 - [Using it without Pogue](https://github.com/geoffwoollams/xenia-pogue/wiki/Using-it-without-Pogue): every command and option, games on several discs, controllers, the keyboard, folders

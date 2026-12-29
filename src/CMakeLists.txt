@@ -22,7 +22,7 @@ set(XENIA_POGUE_LIBRARIES
   xenia-apu xenia-apu-sdl xenia-base xenia-core xenia-cpu xenia-gpu xenia-gpu-vulkan
   xenia-helper-sdl xenia-hid xenia-hid-keyboard xenia-hid-sdl xenia-kernel
   xenia-patcher xenia-ui xenia-ui-vulkan xenia-vfs
-  capstone fmt glslang-spirv imgui libavcodec libavutil mspack snappy xxhash pogue-overlay-sdl3 SDL3 X11 xcb X11-xcb
+  capstone fmt glslang-spirv imgui libavcodec libavutil mspack snappy xxhash pogue-overlay-sdl3 pogue-update SDL3 X11 xcb X11-xcb
 )
 if(XE_TARGET_X86_64)
   list(APPEND XENIA_POGUE_LIBRARIES xenia-cpu-backend-x64)

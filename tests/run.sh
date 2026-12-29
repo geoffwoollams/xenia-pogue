@@ -134,6 +134,10 @@ for value in "Player 2" Abcdefghijklmno ""; do
     XENIA_POGUE_DATA=$work "$bin/xenia-pogue" launch /nonexistent --set player_name="$value" > /dev/null 2>&1
     [ $? = 1 ] || bad "player_name=$value"
 done
+"$bin/xenia-pogue" update now 2> /dev/null; [ $? = 2 ] || bad "update takes nothing else"
+mkdir -p "$work/pogue/xbox360/runtime"; cp "$bin/xenia-pogue" "$work/pogue/xbox360/runtime/"
+[ "$("$work/pogue/xbox360/runtime/xenia-pogue" update 2>&1; echo $?)" = "xenia-pogue: this one belongs to Pogue, which updates it
+1" ] || bad "update of Pogue's own copy"
 mkdir "$work/names"
 unshare --map-current-user -n timeout 60 "$bin/xenia-pogue-names-test" "$work/names" || bad "the players' names"
 for value in Abcdefghijklmnop "2 players" "Two  spaces" Zoë; do

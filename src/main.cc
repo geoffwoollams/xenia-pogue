@@ -25,6 +25,7 @@
 #include "games.h"
 #include "menu.h"
 #include "names.h"
+#include "pogue_update.h"
 #include "processor.h"
 #include "third_party/fmt/include/fmt/format.h"
 #include "third_party/rapidjson/include/rapidjson/prettywriter.h"
@@ -91,7 +92,8 @@ constexpr char kUsage[] =
     "      --windowed           starts in a window rather than fullscreen\n"
     "      --set NAME=VALUE     system_link=off, lan_peers=ADDRESS,ADDRESS, player_name=NAME or one of xenia's own settings\n"
     "  xenia-pogue settings                     what --set takes besides xenia's own settings, as JSON\n"
-    "  xenia-pogue version\n";
+    "  xenia-pogue version\n"
+    "  xenia-pogue update                       gets the newest release and puts it in this one's place\n";
 
 struct Launch {
   fs::path path;
@@ -656,6 +658,12 @@ int Main(std::vector<std::string> args) {
   if (command == "version") {
     std::puts(XENIA_POGUE_VERSION);
     return 0;
+  }
+  if (command == "update" && args.size() == 1) {
+    PogueUpdate update{};
+    update.name = "xenia-pogue";
+    update.version = XENIA_POGUE_VERSION;
+    return pogue_update(&update);
   }
   if (command == "settings" && args.size() == 1) {
     return PrintSettings();
