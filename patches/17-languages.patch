@@ -394,7 +394,7 @@ index 1b26a8314d..2b296b005f 100644
          Close();
        }
 diff --git a/src/xenia/ui/imgui_drawer.cc b/src/xenia/ui/imgui_drawer.cc
-index 359eeca1cf..3fef0eaf14 100644
+index 359eeca1cf..34912742b3 100644
 --- a/src/xenia/ui/imgui_drawer.cc
 +++ b/src/xenia/ui/imgui_drawer.cc
 @@ -23,6 +23,7 @@
@@ -405,7 +405,17 @@ index 359eeca1cf..3fef0eaf14 100644
  #include "xenia/ui/ui_event.h"
  #include "xenia/ui/window.h"
  
-@@ -372,6 +373,9 @@ static bool IsFontFileLoadable(const std::filesystem::path& path) {
+@@ -187,6 +188,9 @@ void ImGuiDrawer::Initialize() {
+   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+   io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
++  // Nothing can be activated while the cursor is hidden: a dialog's default
++  // button takes the first press of A or Enter, without a direction before it.
++  io.ConfigNavCursorVisibleAlways = true;
+   io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+ 
+   // One font for all text; larger sizes, like titles, use PushFont.
+@@ -372,6 +376,9 @@ static bool IsFontFileLoadable(const std::filesystem::path& path) {
           stbtt_InitFont(&font_info, font_data->data(), font_offset);
  }
  
@@ -415,7 +425,7 @@ index 359eeca1cf..3fef0eaf14 100644
  bool ImGuiDrawer::LoadCustomFont(ImGuiIO& io, ImFontConfig& font_config,
                                   float font_size) {
    ImFont* font = nullptr;
-@@ -500,6 +504,7 @@ bool ImGuiDrawer::LoadJapaneseFont(ImGuiIO& io, float font_size) {
+@@ -500,6 +507,7 @@ bool ImGuiDrawer::LoadJapaneseFont(ImGuiIO& io, float font_size) {
    jp_font_config.OversampleH = jp_font_config.OversampleV = 2;
    jp_font_config.PixelSnapH = true;
    jp_font_config.RasterizerMultiply = 1.15f;
@@ -423,7 +433,7 @@ index 359eeca1cf..3fef0eaf14 100644
    ImFont* font = io.Fonts->AddFontFromMemoryTTF(
        const_cast<unsigned char*>(
            xe::ui::embedded_font::MPLUS1p_Regular_ttf_data),
-@@ -521,6 +526,7 @@ void ImGuiDrawer::InitializeFonts(const float font_size) {
+@@ -521,6 +529,7 @@ void ImGuiDrawer::InitializeFonts(const float font_size) {
    font_config.PixelSnapH = true;
    // Dear ImGui 1.92+ draws glyphs lighter; restore the earlier weight.
    font_config.RasterizerMultiply = 1.15f;
@@ -431,7 +441,7 @@ index 359eeca1cf..3fef0eaf14 100644
  
    bool is_font_loaded = LoadCustomFont(io, font_config, font_size);
    if (!is_font_loaded) {
-@@ -534,6 +540,9 @@ void ImGuiDrawer::InitializeFonts(const float font_size) {
+@@ -534,6 +543,9 @@ void ImGuiDrawer::InitializeFonts(const float font_size) {
    }
  
    LoadJapaneseFont(io, font_size);
