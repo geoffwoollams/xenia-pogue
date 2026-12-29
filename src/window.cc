@@ -34,6 +34,7 @@ constexpr uint64_t kMouseIdleMs = 3000;
 const char* app_id = "pogue";
 bool start_windowed = false;
 bool only_players = false;
+bool launchers_icon = false;
 bool has_keyboard = true;
 Menu* menu = nullptr;
 GameWindow* game_window = nullptr;
@@ -274,6 +275,12 @@ bool GameWindow::OpenImpl() {
   OnDesiredFullscreenUpdate(fullscreen);
   UpdateSize();
   UpdateFocus();
+  // The launcher's picture, and only without one the game's own
+  const char* path = std::getenv("POGUE_OVERLAY_ICON");
+  if (SDL_Surface* icon = path && *path ? SDL_LoadPNG(path) : nullptr) {
+    launchers_icon = SDL_SetWindowIcon(window_, icon);
+    SDL_DestroySurface(icon);
+  }
   if (inside) {
     XELOGI("Window: in {}, {}x{}", Parent(), GetActualPhysicalWidth(), GetActualPhysicalHeight());
   }
@@ -307,7 +314,9 @@ void GameWindow::LoadAndApplyIcon(const void* buffer, size_t size, bool can_appl
   }
   if (SDL_Surface* icon = SDL_LoadPNG_IO(SDL_IOFromConstMem(buffer, size), true)) {
     menu->SetIcon(icon);
-    SDL_SetWindowIcon(window_, icon);
+    if (!launchers_icon) {
+      SDL_SetWindowIcon(window_, icon);
+    }
     SDL_DestroySurface(icon);
   }
 }
