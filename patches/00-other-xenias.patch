@@ -1,0 +1,2825 @@
+Fixes from two other programs made from Xenia, under Xenia's own licence (LICENSE), laid over xenia-edge
+before the other patches here. Some are changed to fit xenia-edge.
+
+From XeniOS (https://github.com/xenios-jp/XeniOS):
+  d1f5f60d5 [XAM] Keep a game's disc handles open across a disc swap
+  db95e8bfa [XAM] Keep launch data for the whole title
+  fe6474e27 [Kernel] Start a thread for another processor once its creator goes on
+  b90cf0c87 [GPU] Acquire after a wait on guest memory
+  c457b8e6e [GPU] Draw a rectangle list whose W is zero over the whole scissor
+  bdfa38043 [GPU] Restore interpolator invalidation on label re-entry
+  df04c9459 [CPU] Make direct calls only to guest functions
+  e8beb9335 [CPU] Skip the FPR denormal proof when a branch targets a removed block
+  28ac45f39 [GPU] Fire only the watches whose bytes a GPU write overlaps
+  03852cf58 [GPU] Tile resolve destinations with floor(pitch / 32) macro tiles a row
+  0e811708e [Kernel] Don't terminate a thread that never started
+  bb014d72e [Kernel] End a terminated thread between its APCs
+  7d5f155bb [Kernel] Drop a thread's APCs if their list is overwritten
+  0fb738c05 [VFS] Replace a file whose name differs in case
+  4b20e602c [CPU] Handle device accesses of every size
+  411513bb2 [CPU] Test for devices before writing them with stwbrx
+  a6d668fff [VFS] Report no free space for a read-only game folder
+  016f8f216 [Memory] Take free ranges out of the free list without a rescan
+  95fd3c1d7 [APU/XMP] Play the song a title sets as another one ends
+  bdc3cd4ca [APU/XMP] End the music player at once
+  7ec31cbf7 [XAM] Give the caller of XamTaskSchedule a handle of its own
+  0d71e1a3d [Kernel/XAM] Close the title data of an add-on after reading it
+  36c478387 [Kernel/XAM] Take profile setting requests when the title makes them
+  b1d7b7886 [APU/XMP] Stop a song that is still loading
+  85135c0db [Kernel] Hold a later listener's sign-in for a read
+  8c9479474 [XAM] Drop a system UI's close notification when its title ends
+  bd2f7881c [GPU] Let an opaque render target win over others at the same EDRAM base
+  f906e5c0c [GPU] Never change the start of an occlusion query
+
+From Xenia Canary (https://github.com/xenia-canary/xenia-canary):
+  d89a6d094 [XAM] Fix crash in games without an SPA
+  52e523550 [Kernel] Allocate built-in object types directly in ObCreateObject
+  0568de8b6 [Kernel] Implement NtWriteFileGather
+  5c1c2291d [Base] Grow arena chunks to fit large allocations
+  59496965b [Kernel] Check SetThreadName's parameter count
+  f60fa2031 [Vulkan] Use per-corner patches for control point indexed tessellation
+  and the system calls of its that xenia-edge doesn't have
+
+diff --git a/src/xenia/apu/audio_media_player.cc b/src/xenia/apu/audio_media_player.cc
+index 2ef028fe32..ca851dc1dc 100644
+--- a/src/xenia/apu/audio_media_player.cc
++++ b/src/xenia/apu/audio_media_player.cc
+@@ -199,9 +199,10 @@ AudioMediaPlayer::~AudioMediaPlayer() {
+   if (host_media_) {
+     host_media_->SetListener(nullptr);
+   }
++  // First, so that the worker doesn't start another song after the stop.
++  worker_running_ = false;
+   Stop();
+   // Thread::reset() only closes the handle; must wait for the worker to exit.
+-  worker_running_ = false;
+   resume_fence_.Signal();
+   if (worker_thread_) {
+     xe::threading::Wait(worker_thread_.get());
+@@ -214,16 +215,12 @@ AudioMediaPlayer::~AudioMediaPlayer() {
+ 
+ void AudioMediaPlayer::WorkerThreadMain() {
+   while (worker_running_) {
+-    if (!IsPlaying()) {
++    // The user's own music plays without a playlist.
++    if (!IsPlaying() || !active_playlist_) {
+       resume_fence_.Wait();
+     }
+ 
+-    if (!active_playlist_) {
+-      xe::threading::Sleep(std::chrono::milliseconds(500));
+-      continue;
+-    }
+-
+-    if (active_song_) {
++    if (active_playlist_ && active_song_) {
+       Play();
+     }
+   }
+@@ -251,9 +248,7 @@ X_STATUS AudioMediaPlayer::Play(uint32_t playlist_handle, uint32_t song_handle,
+   active_playlist_ = playlist_itr->second.get();
+ 
+   // I've set it to false (force) for PGR3
+-  if (!IsIdle()) {
+-    Stop(false, force);
+-  }
++  Stop(false, force);
+ 
+   if (!song_handle) {
+     active_song_ = active_playlist_->songs.cbegin()->get();
+@@ -296,18 +291,23 @@ void AudioMediaPlayer::Play() {
+   AVCodecContext* codecContext = nullptr;
+   InitializeAndOpenAvCodec(song_buffer, formatContext, codecContext);
+ 
+-  state_ = XmpApp::State::kPlaying;
+-  current_song_handle_ = active_song_->handle;
+-  OnStateChanged();
++  {
++    std::lock_guard<std::mutex> lock(samples_mutex_);
++    if (IsSongLoaded()) {
++      state_ = XmpApp::State::kPlaying;
++    }
++  }
++  if (!IsIdle()) {
++    OnStateChanged();
++  }
+ 
+   auto result = ProcessAudioLoop(this, formatContext, codecContext, 0);
+ 
+   // We need to stop playback only if it wasn't, once the pump has played out
+   // what's queued.
+   if (result != ProcessAudioResult::ForcedFinish) {
+-    WaitForDrain();
+-    if (IsSongLoaded()) {
+-      Stop(true, true);
++    if (WaitForDrain()) {
++      OnStateChanged();
+     } else {
+       result = ProcessAudioResult::ForcedFinish;
+     }
+@@ -321,7 +321,8 @@ void AudioMediaPlayer::Play() {
+ 
+   processing_end_fence_.Signal();
+ 
+-  if (result == ProcessAudioResult::ForcedFinish) {
++  // The title may have set another song once this one ended.
++  if (result == ProcessAudioResult::ForcedFinish || active_song_) {
+     return;
+   }
+ 
+@@ -346,7 +347,7 @@ void AudioMediaPlayer::Pause() {
+ };
+ 
+ void AudioMediaPlayer::Stop(bool change_state, bool force) {
+-  if (IsIdle()) {
++  if (IsIdle() && !active_song_) {
+     return;
+   }
+ 
+@@ -356,9 +357,18 @@ void AudioMediaPlayer::Stop(bool change_state, bool force) {
+     return;
+   }
+ 
+-  state_ = XmpApp::State::kIdle;
+-  active_song_ = nullptr;
+-  FlushSamples();
++  bool loading;
++  {
++    std::lock_guard<std::mutex> lock(samples_mutex_);
++    loading = IsIdle();
++    UnloadSong();
++  }
++  samples_cv_.notify_all();
++
++  // The worker drops a song that wasn't playing yet once it has loaded.
++  if (loading) {
++    return;
++  }
+ 
+   if (!force) {
+     // Reachable from the guest XMP shim, so on a fiber this must park rather
+@@ -444,17 +454,23 @@ X_STATUS AudioMediaPlayer::Previous() {
+ }
+ 
+ std::span<uint8_t> AudioMediaPlayer::LoadSongToMemory() {
+-  if (!active_song_) {
+-    return {};
++  std::string path;
++  {
++    // A stop lets the title free the song, so only its path is used below.
++    std::lock_guard<std::mutex> lock(samples_mutex_);
++    if (!active_song_) {
++      return {};
++    }
++    song_taken_ = true;
++    path = xe::to_utf8(active_song_->file_path);
+   }
+ 
+   // Find file based on provided path?
+   vfs::File* vfs_file;
+   vfs::FileAction file_action;
+   X_STATUS result = kernel_state_->file_system()->OpenFile(
+-      nullptr, xe::to_utf8(active_song_->file_path),
+-      vfs::FileDisposition::kOpen, vfs::FileAccess::kGenericRead, false, true,
+-      &vfs_file, &file_action);
++      nullptr, path, vfs::FileDisposition::kOpen, vfs::FileAccess::kGenericRead,
++      false, true, &vfs_file, &file_action);
+ 
+   if (result) {
+     return {};
+@@ -472,8 +488,9 @@ std::span<uint8_t> AudioMediaPlayer::LoadSongToMemory() {
+   size_t bytes_read = 0;
+   result = vfs_file->ReadSync(buffer, 0, &bytes_read);
+   vfs_file->Destroy();
+-  if (result != X_ERROR_SUCCESS) {
+-    // Read failed. We need to manually release resources from av_malloc.
++  if (result != X_ERROR_SUCCESS || !IsSongLoaded()) {
++    // Read failed or the song was stopped. We need to manually release
++    // resources from av_malloc.
+     av_free(data);
+     return {};
+   }
+@@ -500,14 +517,9 @@ bool AudioMediaPlayer::RemovePlaylist(uint32_t handle) {
+     return false;
+   }
+ 
+-  // TODO: Check if currently played song is from that playlist and stop
+-  // playback.
+-  if (active_playlist_ && active_song_) {
+-    Stop();
+-  }
+-
+   const bool current = active_playlist_ && active_playlist_->handle == handle;
+   if (current) {
++    Stop();
+     active_playlist_ = nullptr;
+   }
+   playlists_.erase(handle);
+@@ -672,9 +684,7 @@ void AudioMediaPlayer::BeginHostPlayback(const HostMedia& media) {
+   XELOGI("XMP: the user's music on the host takes over playback");
+   // It replaces the title's own. Set first so the decoder stops at once.
+   host_playback_ = true;
+-  if (!IsIdle()) {
+-    Stop(false, true);
+-  }
++  Stop(false, true);
+   active_playlist_ = nullptr;
+   active_song_ = nullptr;
+   SetPlaybackController(PlaybackController::kUser);
+@@ -787,21 +797,28 @@ bool AudioMediaPlayer::PushSamples(const float* samples, size_t frames) {
+   return true;
+ }
+ 
+-void AudioMediaPlayer::WaitForDrain() {
++bool AudioMediaPlayer::WaitForDrain() {
+   std::unique_lock<std::mutex> lock(samples_mutex_);
+   // Lets the pump take a last partial frame.
+   song_decoded_ = true;
+   samples_cv_.wait(lock,
+                    [this] { return samples_.empty() || !IsSongLoaded(); });
+   song_decoded_ = false;
++  if (!IsSongLoaded()) {
++    return false;
++  }
++  UnloadSong();
++  return true;
+ }
+ 
+-void AudioMediaPlayer::FlushSamples() {
+-  {
+-    std::lock_guard<std::mutex> lock(samples_mutex_);
+-    samples_.clear();
++void AudioMediaPlayer::UnloadSong() {
++  state_ = XmpApp::State::kIdle;
++  if (active_song_) {
++    current_song_handle_ = active_song_->handle;
+   }
+-  samples_cv_.notify_all();
++  active_song_ = nullptr;
++  song_taken_ = false;
++  samples_.clear();
+ }
+ 
+ void AudioMediaPlayer::Pump(cpu::ThreadState* thread_state) {
+diff --git a/src/xenia/apu/audio_media_player.h b/src/xenia/apu/audio_media_player.h
+index 6cdaf1d467..4ae7b408ff 100644
+--- a/src/xenia/apu/audio_media_player.h
++++ b/src/xenia/apu/audio_media_player.h
+@@ -61,7 +61,7 @@ class AudioMediaPlayer : public AudioSystem::HostClient {
+   bool IsPlaying() const { return state_ == XmpApp::State::kPlaying; }
+   bool IsPaused() const { return state_ == XmpApp::State::kPaused; }
+   // A song the player decodes, which the user's music on the host never is.
+-  bool IsSongLoaded() const { return active_song_ && !host_playback_; }
++  bool IsSongLoaded() const { return song_taken_ && !host_playback_; }
+ 
+   bool IsInRepeatMode() const {
+     return repeat_mode_ == XmpApp::RepeatMode::kPlaylist;
+@@ -165,9 +165,11 @@ class AudioMediaPlayer : public AudioSystem::HostClient {
+   void WorkerThreadMain();
+   std::span<uint8_t> LoadSongToMemory();
+ 
+-  // Waits until the pump has taken the whole song.
+-  void WaitForDrain();
+-  void FlushSamples();
++  // Waits until the pump has taken the whole song and unloads it. False if the
++  // song was stopped first.
++  bool WaitForDrain();
++  // Called with samples_mutex_ held.
++  void UnloadSong();
+ 
+   XmpApp::State state_ = XmpApp::State::kIdle;
+   bool xmp_override_ = false;
+@@ -183,6 +185,9 @@ class AudioMediaPlayer : public AudioSystem::HostClient {
+   std::unordered_map<uint32_t, std::unique_ptr<XmpApp::Playlist>> playlists_;
+   XmpApp::Playlist* active_playlist_;
+   XmpApp::Song* active_song_;
++  // The worker took active_song_ and nothing stopped it since. Another song may
++  // be active already once it's false. Written with samples_mutex_ held.
++  std::atomic<bool> song_taken_ = false;
+ 
+   size_t current_song_handle_ = 0;
+ 
+diff --git a/src/xenia/base/arena.cc b/src/xenia/base/arena.cc
+index a01122accc..3df198a51e 100644
+--- a/src/xenia/base/arena.cc
++++ b/src/xenia/base/arena.cc
+@@ -2,13 +2,14 @@
+  ******************************************************************************
+  * Xenia : Xbox 360 Emulator Research Project                                 *
+  ******************************************************************************
+- * Copyright 2021 Ben Vanik. All rights reserved.                             *
++ * Copyright 2026 Xenia Canary. All rights reserved.                          *
+  * Released under the BSD license - see LICENSE in the root for more details. *
+  ******************************************************************************
+  */
+ 
+ #include "xenia/base/arena.h"
+ 
++#include <algorithm>
+ #include <cstring>
+ 
+ #include "xenia/base/assert.h"
+@@ -16,8 +17,13 @@
+ 
+ namespace xe {
+ 
+-Arena::Arena(size_t chunk_size)
+-    : chunk_size_(chunk_size), head_chunk_(nullptr), active_chunk_(nullptr) {}
++Arena::Arena(size_t initial_chunk_size, size_t max_chunk_size,
++             size_t max_retained_size)
++    : initial_chunk_size_(initial_chunk_size),
++      max_chunk_size_(std::max(initial_chunk_size, max_chunk_size)),
++      max_retained_size_(std::max(max_chunk_size_, max_retained_size)),
++      head_chunk_(nullptr),
++      active_chunk_(nullptr) {}
+ 
+ Arena::~Arena() {
+   Reset();
+@@ -31,6 +37,23 @@ Arena::~Arena() {
+ }
+ 
+ void Arena::Reset() {
++  // Free oversized chunks and any past the first max_retained_size.
++  Chunk** link = &head_chunk_;
++  size_t retained_size = 0;
++
++  while (*link) {
++    Chunk* chunk = *link;
++
++    if (chunk->capacity > max_chunk_size_ ||
++        retained_size + chunk->capacity > max_retained_size_) {
++      *link = chunk->next;
++      delete chunk;
++    } else {
++      retained_size += chunk->capacity;
++      link = &chunk->next;
++    }
++  }
++
+   active_chunk_ = head_chunk_;
+   if (active_chunk_) {
+     active_chunk_->offset = 0;
+@@ -57,21 +80,31 @@ void* Arena::Alloc(size_t size, size_t align) {
+     return (align - deviation) & mask;
+   };
+ 
++  // Double up to max_chunk_size, or fit a larger allocation. A new chunk starts
++  // aligned, so it needs no padding.
++  const size_t grown_chunk_size =
++      active_chunk_ ? std::min(max_chunk_size_, active_chunk_->capacity * 2)
++                    : initial_chunk_size_;
++  const size_t new_chunk_size = std::max(grown_chunk_size, size + 4_KiB);
++
+   if (active_chunk_) {
+     if (active_chunk_->capacity - active_chunk_->offset <
+         size + get_padding() + 4_KiB) {
+       Chunk* next = active_chunk_->next;
+-      if (!next) {
+-        assert_true(size + get_padding() < chunk_size_,
+-                    "need to support larger chunks");
+-        next = new Chunk(chunk_size_);
+-        active_chunk_->next = next;
++
++      // A chunk kept from before a Reset may be too small.
++      if (!next || next->capacity < size + 4_KiB) {
++        auto chunk = new Chunk(new_chunk_size);
++        chunk->next = next;
++        active_chunk_->next = chunk;
++        next = chunk;
+       }
++
+       next->offset = 0;
+       active_chunk_ = next;
+     }
+   } else {
+-    head_chunk_ = active_chunk_ = new Chunk(chunk_size_);
++    head_chunk_ = active_chunk_ = new Chunk(new_chunk_size);
+   }
+ 
+   active_chunk_->offset += get_padding();
+diff --git a/src/xenia/base/arena.h b/src/xenia/base/arena.h
+index d853f4415e..c4e9be1579 100644
+--- a/src/xenia/base/arena.h
++++ b/src/xenia/base/arena.h
+@@ -2,7 +2,7 @@
+  ******************************************************************************
+  * Xenia : Xbox 360 Emulator Research Project                                 *
+  ******************************************************************************
+- * Copyright 2021 Ben Vanik. All rights reserved.                             *
++ * Copyright 2026 Xenia Canary. All rights reserved.                          *
+  * Released under the BSD license - see LICENSE in the root for more details. *
+  ******************************************************************************
+  */
+@@ -22,7 +22,11 @@ using namespace xe::literals;
+ 
+ class Arena {
+  public:
+-  explicit Arena(size_t chunk_size = 8_MiB);
++  // Chunks double from initial_chunk_size up to max_chunk_size, or fit a larger
++  // allocation. Reset keeps at most max_retained_size of them.
++  explicit Arena(size_t initial_chunk_size = 64_KiB,
++                 size_t max_chunk_size = 8_MiB,
++                 size_t max_retained_size = 16_MiB);
+   ~Arena();
+ 
+   void Reset();
+@@ -60,7 +64,9 @@ class Arena {
+   size_t CalculateSize();
+   void CloneContents(void* buffer, size_t buffer_length);
+ 
+-  size_t chunk_size_;
++  size_t initial_chunk_size_;
++  size_t max_chunk_size_;
++  size_t max_retained_size_;
+   Chunk* head_chunk_;
+   Chunk* active_chunk_;
+ };
+diff --git a/src/xenia/cpu/backend/a64/a64_seq_memory.cc b/src/xenia/cpu/backend/a64/a64_seq_memory.cc
+index a649c2fec6..76db0c6709 100644
+--- a/src/xenia/cpu/backend/a64/a64_seq_memory.cc
++++ b/src/xenia/cpu/backend/a64/a64_seq_memory.cc
+@@ -428,7 +428,9 @@ static void EmitStoreI32(A64Emitter& e, const hir::Instr* instr,
+           [&](const auto& reg) { e.str(reg, adr); });
+     });
+   };
+-  if (cvars::emit_inline_mmio_checks && !IsTracingData()) {
++  if ((cvars::emit_inline_mmio_checks ||
++       (instr->flags & LoadStoreFlags::LOAD_STORE_LIKELY_MMIO)) &&
++      !IsTracingData()) {
+     MoveGuestAddressToW(e, e.w17, addr);
+     EmitInlineMmioCheck(
+         e,
+diff --git a/src/xenia/cpu/backend/x64/x64_seq_memory.cc b/src/xenia/cpu/backend/x64/x64_seq_memory.cc
+index e51e239f60..1874ac45b6 100644
+--- a/src/xenia/cpu/backend/x64/x64_seq_memory.cc
++++ b/src/xenia/cpu/backend/x64/x64_seq_memory.cc
+@@ -1429,7 +1429,10 @@ struct STORE_OFFSET_I32
+ 
+     } else {
+       Xbyak::Label normal_access, done;
+-      bool inline_mmio = cvars::emit_inline_mmio_checks && !IsTracingData();
++      bool inline_mmio =
++          (cvars::emit_inline_mmio_checks ||
++           (i.instr->flags & LoadStoreFlags::LOAD_STORE_LIKELY_MMIO)) &&
++          !IsTracingData();
+       if (inline_mmio) {
+         // Compute guest address (src1 + src2) for range check.
+         if (i.src1.is_constant) {
+@@ -1762,7 +1765,10 @@ struct STORE_I32 : Sequence<STORE_I32, I<OPCODE_STORE, VoidOp, I64Op, I32Op>> {
+ 
+     } else {
+       Xbyak::Label normal_access, done;
+-      bool inline_mmio = cvars::emit_inline_mmio_checks && !IsTracingData();
++      bool inline_mmio =
++          (cvars::emit_inline_mmio_checks ||
++           (i.instr->flags & LoadStoreFlags::LOAD_STORE_LIKELY_MMIO)) &&
++          !IsTracingData();
+       if (inline_mmio) {
+         // Compute guest address for range check.
+         if (i.src1.is_constant) {
+diff --git a/src/xenia/cpu/compiler/passes/constant_propagation_pass.cc b/src/xenia/cpu/compiler/passes/constant_propagation_pass.cc
+index 3ff5ed47b8..581dd155ff 100644
+--- a/src/xenia/cpu/compiler/passes/constant_propagation_pass.cc
++++ b/src/xenia/cpu/compiler/passes/constant_propagation_pass.cc
+@@ -131,7 +131,9 @@ bool ConstantPropagationPass::Run(HIRBuilder* builder, bool& result) {
+           if (i->src1.value->IsConstant()) {
+             auto function = processor_->LookupFunction(
+                 uint32_t(i->src1.value->constant.i32));
+-            if (!function) {
++            // A direct call reaches only guest code; anything else stays
++            // resolved at run time.
++            if (!function || !function->is_guest()) {
+               break;
+             }
+             i->Replace(&OPCODE_CALL_info, i->flags);
+@@ -153,7 +155,7 @@ bool ConstantPropagationPass::Run(HIRBuilder* builder, bool& result) {
+                                                      // const indirect call true
+             auto function = processor_->LookupFunction(
+                 uint32_t(i->src2.value->constant.i32));
+-            if (!function) {
++            if (!function || !function->is_guest()) {
+               break;
+             }
+             // i->Replace(&OPCODE_CALL_TRUE_info, i->flags);
+diff --git a/src/xenia/cpu/compiler/passes/simplification_pass.cc b/src/xenia/cpu/compiler/passes/simplification_pass.cc
+index e3c9f301e3..8a231b34ba 100644
+--- a/src/xenia/cpu/compiler/passes/simplification_pass.cc
++++ b/src/xenia/cpu/compiler/passes/simplification_pass.cc
+@@ -88,16 +88,29 @@ bool ClobbersGuestContext(const Instr* i) {
+ bool SimplificationPass::PropagateGuestFPRSingleRangeProof(
+     HIRBuilder* builder) {
+   // Block::ordinal is 16 bits.
+-  size_t block_count = 0;
++  std::vector<const Block*> blocks;
+   for (Block* b = builder->first_block(); b; b = b->next) {
+-    if (block_count > UINT16_MAX) {
++    if (blocks.size() > UINT16_MAX) {
+       return false;
+     }
+-    b->ordinal = static_cast<uint16_t>(block_count++);
++    b->ordinal = static_cast<uint16_t>(blocks.size());
++    blocks.push_back(b);
+   }
++  const size_t block_count = blocks.size();
+   if (!block_count) {
+     return false;
+   }
++  // A branch into a block that is no longer in the function, which code that
++  // never runs (data decoded as instructions) can leave, has no edge to track.
++  for (const Block* b : blocks) {
++    for (const Instr* i = b->instr_head; i; i = i->next) {
++      const Label* target = i->BranchLabel();
++      if (target && (!target->block || target->block->ordinal >= block_count ||
++                     blocks[target->block->ordinal] != target->block)) {
++        return false;
++      }
++    }
++  }
+ 
+   constexpr uint32_t kAllClean = ~uint32_t(0);
+   // Walks a block from the clean set at its entry, handing the set at each
+diff --git a/src/xenia/cpu/hir/opcodes.h b/src/xenia/cpu/hir/opcodes.h
+index 3009bfd9b3..3be0b3c68b 100644
+--- a/src/xenia/cpu/hir/opcodes.h
++++ b/src/xenia/cpu/hir/opcodes.h
+@@ -37,6 +37,9 @@ enum RoundMode {
+ 
+ enum LoadStoreFlags {
+   LOAD_STORE_BYTE_SWAP = 1 << 0,
++  // The address may well be a device's. A backend can test for that instead of
++  // letting the access fault.
++  LOAD_STORE_LIKELY_MMIO = 1 << 1,
+ };
+ 
+ // Backend-neutral form of the host FP exception status, as produced by
+diff --git a/src/xenia/cpu/mmio_handler.cc b/src/xenia/cpu/mmio_handler.cc
+index 2dcd3c308f..6e3263e2df 100644
+--- a/src/xenia/cpu/mmio_handler.cc
++++ b/src/xenia/cpu/mmio_handler.cc
+@@ -123,6 +123,7 @@ bool MMIOHandler::TryDecodeLoadStore(const uint8_t* p,
+                                      DecodedLoadStore& decoded_out) {
+   std::memset(&decoded_out, 0, sizeof(decoded_out));
+ #if XE_ARCH_AMD64
++  decoded_out.size = sizeof(uint32_t);
+   uint8_t i = 0;  // Current byte decode index.
+   uint8_t rex = 0;
+   if ((p[i] & 0xF0) == 0x40) {
+@@ -274,25 +275,46 @@ bool MMIOHandler::TryDecodeLoadStore(const uint8_t* p,
+ 
+   if ((instruction & kArm64LoadStorePairAnyFMask) ==
+       kArm64LoadStorePairAnyFixed) {
+-    // Handling MMIO only for single 32-bit values, not for pairs.
++    // Handling MMIO only for single values, not for pairs.
+     return false;
+   }
+ 
+   uint8_t value_reg_base;
+   switch (Arm64LoadStoreOp(instruction & kArm64LoadStoreMask)) {
++    case Arm64LoadStoreOp::kSTRB_w:
++    case Arm64LoadStoreOp::kSTRH_w:
+     case Arm64LoadStoreOp::kSTR_w:
++    case Arm64LoadStoreOp::kSTR_x:
+       decoded_out.is_load = false;
+       value_reg_base = DecodedLoadStore::kArm64ValueRegX0;
+       break;
++    case Arm64LoadStoreOp::kLDRB_w:
++    case Arm64LoadStoreOp::kLDRH_w:
+     case Arm64LoadStoreOp::kLDR_w:
++    case Arm64LoadStoreOp::kLDR_x:
+       decoded_out.is_load = true;
+       value_reg_base = DecodedLoadStore::kArm64ValueRegX0;
+       break;
++    case Arm64LoadStoreOp::kLDRSB_w:
++    case Arm64LoadStoreOp::kLDRSH_w:
++      decoded_out.is_load = true;
++      decoded_out.sign_extend_size = sizeof(uint32_t);
++      value_reg_base = DecodedLoadStore::kArm64ValueRegX0;
++      break;
++    case Arm64LoadStoreOp::kLDRSB_x:
++    case Arm64LoadStoreOp::kLDRSH_x:
++    case Arm64LoadStoreOp::kLDRSW_x:
++      decoded_out.is_load = true;
++      decoded_out.sign_extend_size = sizeof(uint64_t);
++      value_reg_base = DecodedLoadStore::kArm64ValueRegX0;
++      break;
+     case Arm64LoadStoreOp::kSTR_s:
++    case Arm64LoadStoreOp::kSTR_d:
+       decoded_out.is_load = false;
+       value_reg_base = DecodedLoadStore::kArm64ValueRegV0;
+       break;
+     case Arm64LoadStoreOp::kLDR_s:
++    case Arm64LoadStoreOp::kLDR_d:
+       decoded_out.is_load = true;
+       value_reg_base = DecodedLoadStore::kArm64ValueRegV0;
+       break;
+@@ -300,6 +322,9 @@ bool MMIOHandler::TryDecodeLoadStore(const uint8_t* p,
+       return false;
+   }
+ 
++  // `size` field.
++  const uint32_t size_shift = instruction >> 30;
++  decoded_out.size = size_t(1) << size_shift;
+   // `Rt` field (load / store register).
+   decoded_out.value_reg = value_reg_base + (instruction & 31);
+   if (decoded_out.is_load &&
+@@ -319,12 +344,10 @@ bool MMIOHandler::TryDecodeLoadStore(const uint8_t* p,
+       kArm64LoadStoreUnsignedOffsetFixed;
+   if (is_unsigned_offset) {
+     // LDR|STR Wt|St, [Xn|SP{, #pimm}]
+-    // pimm (positive immediate) is scaled by the size of the data (4 for
+-    // words).
++    // pimm (positive immediate) is scaled by the size of the data.
+     // `ImmLSUnsigned` field.
+     uint32_t unsigned_offset = (instruction >> 10) & 4095;
+-    decoded_out.mem_displacement =
+-        ptrdiff_t(sizeof(uint32_t) * unsigned_offset);
++    decoded_out.mem_displacement = ptrdiff_t(unsigned_offset) << size_shift;
+   } else {
+     Arm64LoadStoreOffsetFixed offset =
+         Arm64LoadStoreOffsetFixed(instruction & kArm64LoadStoreOffsetFMask);
+@@ -360,7 +383,7 @@ bool MMIOHandler::TryDecodeLoadStore(const uint8_t* p,
+           decoded_out.mem_has_index = true;
+           // Allowed extend types in the `option` field are UXTW (0b010), LSL
+           // (0b011 - identical to UXTX), SXTW (0b110), SXTX (0b111).
+-          // The shift (0 or 2 for 32-bit LDR/STR) can be applied regardless of
++          // The shift (0 or that of the size) can be applied regardless of
+           // the extend type ("LSL" is just a term for assembly readability,
+           // internally it's treated simply as UXTX).
+           // If bit 0 of the `option` field is 0 (UXTW, SXTW), the index
+@@ -376,10 +399,10 @@ bool MMIOHandler::TryDecodeLoadStore(const uint8_t* p,
+               (extend_mode & 0b001) ? sizeof(uint64_t) : sizeof(uint32_t);
+           decoded_out.mem_index_sign_extend = (extend_mode & 0b100) != 0;
+           // Shift is either 0 or log2(sizeof(load or store size)).
+-          // Supporting MMIO only for 4-byte words.
+           // `ImmShiftLS` field.
+-          decoded_out.mem_scale =
+-              (instruction & (UINT32_C(1) << 12)) ? sizeof(uint32_t) : 1;
++          decoded_out.mem_scale = (instruction & (UINT32_C(1) << 12))
++                                      ? uint8_t(decoded_out.size)
++                                      : 1;
+         }
+       } break;
+       default:
+@@ -395,6 +418,38 @@ bool MMIOHandler::TryDecodeLoadStore(const uint8_t* p,
+ #endif  // XE_ARCH
+ }
+ 
++uint64_t MMIOHandler::ReadRange(const MMIORange& range, uint32_t address,
++                                size_t size) {
++  uint32_t words[3] = {};
++  const size_t offset = address & 3;
++  for (size_t i = 0; i * 4 < offset + size; ++i) {
++    words[i] = xe::byte_swap(range.read(nullptr, range.callback_context,
++                                        (address & ~3u) + uint32_t(i * 4)));
++  }
++  uint64_t value = 0;
++  std::memcpy(&value, reinterpret_cast<const uint8_t*>(words) + offset, size);
++  return value;
++}
++
++void MMIOHandler::WriteRange(const MMIORange& range, uint32_t address,
++                             size_t size, uint64_t value) {
++  uint32_t words[3] = {};
++  const size_t offset = address & 3;
++  const size_t end = offset + size;
++  const uint32_t first = address & ~3u;
++  for (size_t i = 0; i < end; i += 4) {
++    if (i < offset || i + 4 > end) {
++      words[i / 4] = xe::byte_swap(
++          range.read(nullptr, range.callback_context, first + uint32_t(i)));
++    }
++  }
++  std::memcpy(reinterpret_cast<uint8_t*>(words) + offset, &value, size);
++  for (size_t i = 0; i < end; i += 4) {
++    range.write(nullptr, range.callback_context, first + uint32_t(i),
++                xe::byte_swap(words[i / 4]));
++  }
++}
++
+ bool MMIOHandler::ExceptionCallbackThunk(Exception* ex, void* data) {
+   return reinterpret_cast<MMIOHandler*>(data)->ExceptionCallback(ex);
+ }
+@@ -511,13 +566,19 @@ bool MMIOHandler::HandleAccessViolation(Exception* ex) {
+ 
+   uint8_t value_reg = decoded_load_store.value_reg;
+   if (decoded_load_store.is_load) {
+-    // Load of a memory value - read from range, swap, and store in the
+-    // register.
+-    uint32_t value = range->read(nullptr, range->callback_context,
+-                                 fault_guest_virtual_address);
+-    if (!decoded_load_store.byte_swap) {
+-      // We swap only if it's not a movbe, as otherwise we are swapping twice.
+-      value = xe::byte_swap(value);
++    // Load of a memory value - read from range and store in the register.
++    const size_t size = decoded_load_store.size;
++    uint64_t value = ReadRange(*range, fault_guest_virtual_address, size);
++    if (decoded_load_store.byte_swap) {
++      // A movbe.
++      value = xe::byte_swap(uint32_t(value));
++    }
++    if (decoded_load_store.sign_extend_size) {
++      const size_t shift = 64 - size * 8;
++      value = uint64_t(int64_t(value << shift) >> shift);
++      if (decoded_load_store.sign_extend_size == sizeof(uint32_t)) {
++        value = uint32_t(value);
++      }
+     }
+ #if XE_ARCH_AMD64
+     ex->ModifyIntRegister(value_reg) = value;
+@@ -528,8 +589,11 @@ bool MMIOHandler::HandleAccessViolation(Exception* ex) {
+           value;
+     } else if (value_reg >= DecodedLoadStore::kArm64ValueRegV0 &&
+                value_reg <= (DecodedLoadStore::kArm64ValueRegV0 + 31)) {
+-      ex->ModifyVRegister(value_reg - DecodedLoadStore::kArm64ValueRegV0)
+-          .u32[0] = value;
++      // The rest of the register is zeroed.
++      vec128_t& vector =
++          ex->ModifyVRegister(value_reg - DecodedLoadStore::kArm64ValueRegV0);
++      vector.low = value;
++      vector.high = 0;
+     } else {
+       assert_true(value_reg == DecodedLoadStore::kArm64ValueRegZero);
+       // Register write is ignored for X31.
+@@ -538,22 +602,22 @@ bool MMIOHandler::HandleAccessViolation(Exception* ex) {
+ #error Register value writing not implemented for the target CPU architecture.
+ #endif  // XE_ARCH
+   } else {
+-    // Store of a register value - read register, swap, write to range.
+-    uint32_t value;
++    // Store of a register value - read register, write to range.
++    uint64_t value;
+     if (decoded_load_store.is_constant) {
+-      value = uint32_t(decoded_load_store.constant);
++      value = xe::byte_swap(uint32_t(decoded_load_store.constant));
+     } else {
+ #if XE_ARCH_AMD64
+-      value = uint32_t(thread_context.int_registers[value_reg]);
++      value = thread_context.int_registers[value_reg];
+ #elif XE_ARCH_ARM64
+       if (value_reg >= DecodedLoadStore::kArm64ValueRegX0 &&
+           value_reg <= (DecodedLoadStore::kArm64ValueRegX0 + 30)) {
+-        value = uint32_t(
+-            thread_context.x[value_reg - DecodedLoadStore::kArm64ValueRegX0]);
++        value =
++            thread_context.x[value_reg - DecodedLoadStore::kArm64ValueRegX0];
+       } else if (value_reg >= DecodedLoadStore::kArm64ValueRegV0 &&
+                  value_reg <= (DecodedLoadStore::kArm64ValueRegV0 + 31)) {
+         value = thread_context.v[value_reg - DecodedLoadStore::kArm64ValueRegV0]
+-                    .u32[0];
++                    .low;
+       } else {
+         assert_true(value_reg == DecodedLoadStore::kArm64ValueRegZero);
+         value = 0;
+@@ -561,13 +625,13 @@ bool MMIOHandler::HandleAccessViolation(Exception* ex) {
+ #else
+ #error Register value reading not implemented for the target CPU architecture.
+ #endif  // XE_ARCH
+-      if (!decoded_load_store.byte_swap) {
+-        // We swap only if it's not a movbe, as otherwise we are swapping twice.
+-        value = xe::byte_swap(value);
++      if (decoded_load_store.byte_swap) {
++        // A movbe.
++        value = xe::byte_swap(uint32_t(value));
+       }
+     }
+-    range->write(nullptr, range->callback_context, fault_guest_virtual_address,
+-                 value);
++    WriteRange(*range, fault_guest_virtual_address, decoded_load_store.size,
++               value);
+   }
+ 
+ #if XE_ARCH_ARM64
+diff --git a/src/xenia/cpu/mmio_handler.h b/src/xenia/cpu/mmio_handler.h
+index 448c1c041f..639548ea32 100644
+--- a/src/xenia/cpu/mmio_handler.h
++++ b/src/xenia/cpu/mmio_handler.h
+@@ -146,6 +146,11 @@ class MMIOHandler {
+     size_t length;
+     // Inidicates this is a load (or conversely a store).
+     bool is_load;
++    // Bytes of memory accessed, from 1 to 8.
++    size_t size;
++    // For a load that extends the sign, the bytes of the register it fills.
++    // Otherwise 0.
++    size_t sign_extend_size;
+     // Indicates the memory must be swapped.
+     bool byte_swap;
+     // Source (for store) or target (for load) register.
+@@ -182,6 +187,14 @@ class MMIOHandler {
+ 
+   static bool TryDecodeLoadStore(const uint8_t* p,
+                                  DecodedLoadStore& decoded_out);
++
++  // Reads or writes up to 8 bytes at any address in the range, as the host
++  // would in memory. The registers behind it are 32-bit, so a store to a part
++  // of one reads the rest of it first.
++  static uint64_t ReadRange(const MMIORange& range, uint32_t address,
++                            size_t size);
++  static void WriteRange(const MMIORange& range, uint32_t address, size_t size,
++                         uint64_t value);
+ };
+ 
+ }  // namespace cpu
+diff --git a/src/xenia/cpu/ppc/ppc_emit_control.cc b/src/xenia/cpu/ppc/ppc_emit_control.cc
+index 199d7f1236..4700d01d31 100644
+--- a/src/xenia/cpu/ppc/ppc_emit_control.cc
++++ b/src/xenia/cpu/ppc/ppc_emit_control.cc
+@@ -91,9 +91,10 @@ int InstrEmit_branch(PPCHIRBuilder& f, const char* src, uint64_t cia,
+       if (cond && !expect_true) {
+         cond = f.IsFalse(cond);
+       }
+-      if (!function) {
+-        // No loaded module owns the target. Resolve it at the call site like
+-        // a computed branch instead of handing the backend a null symbol.
++      if (!function || !function->is_guest()) {
++        // No loaded module owns guest code at the target. Resolve it at the
++        // call site like a computed branch, as a direct call reaches only
++        // guest code.
+         XELOGE("Unresolved direct call target {:08X} from {:08X}", nia_value,
+                static_cast<uint32_t>(cia));
+         Value* target = f.LoadConstantUint64(nia_value);
+diff --git a/src/xenia/cpu/ppc/ppc_emit_memory.cc b/src/xenia/cpu/ppc/ppc_emit_memory.cc
+index 59b39029a4..1b837d924d 100644
+--- a/src/xenia/cpu/ppc/ppc_emit_memory.cc
++++ b/src/xenia/cpu/ppc/ppc_emit_memory.cc
+@@ -685,7 +685,9 @@ int InstrEmit_stwbrx(PPCHIRBuilder& f, const InstrData& i) {
+   // EA <- b + (RB)
+   // MEM(EA, 4) <- bswap((RS)[32:63])
+   Value* ea = CalculateEA_0(f, i.X.RA, i.X.RB);
+-  f.Store(ea, f.Truncate(f.LoadGPR(i.X.RT), INT32_TYPE));
++  // Libraries write the registers of devices, which are little endian, with it.
++  f.Store(ea, f.Truncate(f.LoadGPR(i.X.RT), INT32_TYPE),
++          LOAD_STORE_LIKELY_MMIO);
+   return 0;
+ }
+ 
+diff --git a/src/xenia/cpu/processor.cc b/src/xenia/cpu/processor.cc
+index a105224c2b..e1f73473a0 100644
+--- a/src/xenia/cpu/processor.cc
++++ b/src/xenia/cpu/processor.cc
+@@ -920,9 +920,10 @@ Function* Processor::LookupFunction(Module* module, uint32_t address) {
+   Function* function = nullptr;
+   auto symbol_status = module->DeclareFunction(address, &function);
+   if (symbol_status == Symbol::Status::kNew) {
+-    // Symbol is undeclared, so declare now.
+-    assert_true(function->is_guest());
+-    if (!frontend_->DeclareFunction(static_cast<GuestFunction*>(function))) {
++    // Symbol is undeclared, so declare now. Only DefineBuiltin declares a
++    // builtin; one a branch reaches by address alone has no handler.
++    if (!function->is_guest() ||
++        !frontend_->DeclareFunction(static_cast<GuestFunction*>(function))) {
+       function->set_status(Symbol::Status::kFailed);
+       return nullptr;
+     }
+diff --git a/src/xenia/gpu/command_processor.cc b/src/xenia/gpu/command_processor.cc
+index b737ec1fb1..f317d57a0b 100644
+--- a/src/xenia/gpu/command_processor.cc
++++ b/src/xenia/gpu/command_processor.cc
+@@ -10,6 +10,8 @@
+ #include "xenia/gpu/command_processor.h"
+ 
+ #include <algorithm>
++#include <array>
++#include <bit>
+ #include <chrono>
+ #include <ctime>
+ #include <fstream>
+@@ -17,6 +19,7 @@
+ #include "third_party/fmt/include/fmt/chrono.h"
+ #include "third_party/fmt/include/fmt/format.h"
+ #include "third_party/stb/stb_image_write.h"
++#include "xenia/base/atomic.h"
+ #include "xenia/base/clock.h"
+ #include "xenia/base/cvar.h"
+ #include "xenia/base/logging.h"
+@@ -1458,6 +1461,13 @@ void CommandProcessor::QueueZPDReport(uint32_t report_address) {
+     report.speculative_value = zpd_speculative_sample_counter_;
+     report.speculative = true;
+     WriteZPDReport(report_address, report.speculative_value);
++    if (!zpd_reports_.empty()) {
++      // D3D keeps the start of a query right behind its end.
++      ZPDReport& previous = zpd_reports_.back();
++      previous.starts_query =
++          previous.address ==
++          report_address + sizeof(xenos::xe_gpu_depth_sample_counts);
++    }
+   }
+   zpd_awaited_report_count_ += report.awaited;
+   zpd_reports_.push_back(report);
+@@ -1722,6 +1732,23 @@ void CommandProcessor::PrepareZPDForWait() {
+   PumpPendingRetire();
+ }
+ 
++void CommandProcessor::CorrectZPDReport(ZPDReport& report,
++                                        const XenosZPDReport& value) {
++  // Both lanes of a counter at once, or the guest's own write could be lost.
++  auto lanes = [](const XenosZPDReport& report) {
++    xenos::xe_gpu_depth_sample_counts counts;
++    report.WriteTo(&counts);
++    return std::bit_cast<std::array<uint64_t, 4>>(counts);
++  };
++  const auto guess = lanes(report.speculative_value);
++  const auto counted = lanes(value);
++  auto* guest = memory_->TranslatePhysical<volatile uint64_t*>(report.address);
++  for (size_t i = 0; i < counted.size(); ++i) {
++    xe::atomic_cas(guess[i], counted[i], guest + i);
++  }
++  report.speculative_value = value;
++}
++
+ void CommandProcessor::PumpPendingRetire() {
+   bool rebase_needed = false;
+   while (!zpd_reports_.empty()) {
+@@ -1745,7 +1772,12 @@ void CommandProcessor::PumpPendingRetire() {
+     }
+     zpd_pending_retire_start_ms_ = 0;
+ 
+-    zpd_sample_counter_ += front.delta;
++    if (front.speculative && front.starts_query) {
++      // Counting on from the value the guest has changes no result.
++      zpd_sample_counter_ = front.speculative_value;
++    } else {
++      zpd_sample_counter_ += front.delta;
++    }
+     if (front.speculative) {
+       if (fast_zpd_report_cached_deltas_.size() >= kFastZPDCacheMaxEntries &&
+           !fast_zpd_report_cached_deltas_.count(front.address)) {
+@@ -1756,7 +1788,7 @@ void CommandProcessor::PumpPendingRetire() {
+     if (!front.speculative) {
+       WriteZPDReport(front.address, zpd_sample_counter_);
+     } else if (front.speculative_value != zpd_sample_counter_) {
+-      WriteZPDReport(front.address, zpd_sample_counter_);
++      CorrectZPDReport(front, zpd_sample_counter_);
+       zpd_stats_.speculative_corrections++;
+       rebase_needed = true;
+     }
+@@ -1772,10 +1804,14 @@ void CommandProcessor::PumpPendingRetire() {
+     XenosZPDReport running = zpd_sample_counter_;
+     for (ZPDReport& report : zpd_reports_) {
+       assert_true(report.speculative);
++      if (report.starts_query) {
++        // The guesses from here on are based on this one.
++        running = zpd_speculative_sample_counter_;
++        break;
++      }
+       running += report.speculative_delta;
+       if (report.speculative_value != running) {
+-        WriteZPDReport(report.address, running);
+-        report.speculative_value = running;
++        CorrectZPDReport(report, running);
+       }
+     }
+     zpd_speculative_sample_counter_ = running;
+diff --git a/src/xenia/gpu/command_processor.h b/src/xenia/gpu/command_processor.h
+index 3fa84fa810..124c0538e9 100644
+--- a/src/xenia/gpu/command_processor.h
++++ b/src/xenia/gpu/command_processor.h
+@@ -473,6 +473,9 @@ class CommandProcessor {
+     XenosZPDReport speculative_value;
+     XenosZPDReport speculative_delta;
+     bool speculative = false;
++    // The next report ends the query this one starts. The guest subtracts this
++    // value from that one, and it may already have read it.
++    bool starts_query = false;
+     // For strict, when a report holds the D3D sentinel.
+     // Only these are worth blocking a wait for.
+     bool awaited = false;
+@@ -589,6 +592,9 @@ class CommandProcessor {
+         memory_->TranslatePhysical<xenos::xe_gpu_depth_sample_counts*>(
+             report_address));
+   }
++  // Replaces the guess of a fast mode, unless the guest has written there since
++  // to use the report again.
++  void CorrectZPDReport(ZPDReport& report, const XenosZPDReport& value);
+   void ResetZPDState() {
+     zpd_mode_ = GetZPDMode();
+     active_segment_ = {};
+diff --git a/src/xenia/gpu/draw_util.cc b/src/xenia/gpu/draw_util.cc
+index f3e98b0328..31de113688 100644
+--- a/src/xenia/gpu/draw_util.cc
++++ b/src/xenia/gpu/draw_util.cc
+@@ -1245,7 +1245,9 @@ bool IsOpaqueColorOnlyDraw(const RegisterFile& regs,
+ }
+ 
+ uint32_t GetNormalizedColorMask(const RegisterFile& regs,
+-                                uint32_t pixel_shader_writes_color_targets) {
++                                const Shader& pixel_shader) {
++  const uint32_t pixel_shader_writes_color_targets =
++      pixel_shader.writes_color_targets();
+   if (regs.Get<reg::RB_MODECONTROL>().edram_mode !=
+           xenos::EdramMode::kColorDepth ||
+       IsVIZSurveyDraw(regs)) {
+@@ -1285,6 +1287,32 @@ uint32_t GetNormalizedColorMask(const RegisterFile& regs,
+     // Add to the normalized mask.
+     normalized_color_mask |= rt_write_mask << (4 * i);
+   }
++  // The console writes the render targets in order. When two are at the same
++  // EDRAM base, one the shader always writes, opaque, stays on top: 434307D2
++  // writes black to the first and the picture to the second.
++  for (uint32_t i = 1; i < xenos::kMaxColorRenderTargets; ++i) {
++    const uint32_t rt_mask = uint32_t(0b1111) << (4 * i);
++    if ((normalized_color_mask & rt_mask) != rt_mask ||
++        (pixel_shader.always_written_color_components() & rt_mask) != rt_mask) {
++      continue;
++    }
++    // One, zero, add, for color and alpha.
++    if ((regs[reg::RB_BLENDCONTROL::rt_register_indices[i]] & 0x1FFF1FFF) !=
++        0x00010001) {
++      continue;
++    }
++    const auto color_info = regs.Get<reg::RB_COLOR_INFO>(
++        reg::RB_COLOR_INFO::rt_register_indices[i]);
++    for (uint32_t j = 0; j < i; ++j) {
++      const auto other_info = regs.Get<reg::RB_COLOR_INFO>(
++          reg::RB_COLOR_INFO::rt_register_indices[j]);
++      if (other_info.color_base == color_info.color_base &&
++          xenos::IsColorRenderTargetFormat64bpp(other_info.color_format) ==
++              xenos::IsColorRenderTargetFormat64bpp(color_info.color_format)) {
++        normalized_color_mask &= ~(uint32_t(0b1111) << (4 * j));
++      }
++    }
++  }
+   return normalized_color_mask;
+ }
+ 
+@@ -2256,9 +2284,17 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
+   uint32_t copy_dest_base_adjusted = rb_copy_dest_base;
+   uint32_t copy_dest_extent_start, copy_dest_extent_end;
+   auto rb_copy_dest_pitch = regs.Get<reg::RB_COPY_DEST_PITCH>();
++  // A 2D destination row has floor(pitch / 32) macro tiles on the console:
++  // the texels of a pitch that isn't a multiple of 32 past the last whole
++  // macro tile land in the next row's tiles. Direct3D always aligns the
++  // pitch to 32. 3D destinations keep the rounded-up pitch, which hasn't
++  // been checked against the console.
+   const uint32_t copy_dest_pitch_aligned =
+-      xe::align(rb_copy_dest_pitch.copy_dest_pitch,
+-                texture_address::kStoragePitchHeightAlignmentBlocks);
++      rb_copy_dest_info.copy_dest_array
++          ? xe::align(rb_copy_dest_pitch.copy_dest_pitch,
++                      texture_address::kStoragePitchHeightAlignmentBlocks)
++          : rb_copy_dest_pitch.copy_dest_pitch &
++                ~(texture_address::kStoragePitchHeightAlignmentBlocks - 1);
+   info_out.copy_dest_coordinate_info.pitch_aligned_div_32 =
+       copy_dest_pitch_aligned >> 5;
+   // For volume resolves.
+diff --git a/src/xenia/gpu/draw_util.h b/src/xenia/gpu/draw_util.h
+index c715961954..3169179baa 100644
+--- a/src/xenia/gpu/draw_util.h
++++ b/src/xenia/gpu/draw_util.h
+@@ -708,8 +708,10 @@ inline reg::RB_BLENDCONTROL GetFixed16DualSourceBlendControl(
+   return blend_control;
+ }
+ 
++// Of render targets at the same EDRAM base, leaves out those a later one
++// covers.
+ uint32_t GetNormalizedColorMask(const RegisterFile& regs,
+-                                uint32_t pixel_shader_writes_color_targets);
++                                const Shader& pixel_shader);
+ 
+ // Whether the draw only overwrites color, with no depth/stencil, blending or
+ // coverage from alpha, like passes generating an image do.
+diff --git a/src/xenia/gpu/pm4_command_processor_implement.h b/src/xenia/gpu/pm4_command_processor_implement.h
+index 993114a4ce..4a5f89455a 100644
+--- a/src/xenia/gpu/pm4_command_processor_implement.h
++++ b/src/xenia/gpu/pm4_command_processor_implement.h
+@@ -1044,6 +1044,11 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
+     }
+   } while (!matched);
+ 
++  // What the guest wrote before the value, such as the commands that follow,
++  // must not be what was there before.
++  if (is_memory) {
++    std::atomic_thread_fence(std::memory_order_acquire);
++  }
+   return true;
+ }
+ XE_NOINLINE
+diff --git a/src/xenia/gpu/shader.h b/src/xenia/gpu/shader.h
+index db9e99d5a7..534d3fff8c 100644
+--- a/src/xenia/gpu/shader.h
++++ b/src/xenia/gpu/shader.h
+@@ -1154,6 +1154,11 @@ class Shader {
+     return (writes_color_targets() & (uint32_t(1) << i)) != 0;
+   }
+   // Whether each color render target is written to on every execution path.
++  // 4 bits for each color render target: the components known to be written on
++  // every execution path.
++  uint32_t always_written_color_components() const {
++    return always_written_color_components_;
++  }
+   uint32_t writes_color_targets_on_every_path() const {
+     return writes_color_targets_on_every_path_;
+   }
+@@ -1266,6 +1271,7 @@ class Shader {
+   uint32_t writes_point_size_edge_flag_kill_vertex_ = 0;
+   uint32_t writes_color_targets_ = 0b0000;
+   uint32_t writes_color_targets_on_every_path_ = 0b0000;
++  uint32_t always_written_color_components_ = 0;
+   bool uses_register_dynamic_addressing_ = false;
+   // During the analysis, whether r0.x may have been written by an instruction
+   // executed before the current one. Unknown with jumps back or calls.
+diff --git a/src/xenia/gpu/shader_translator.cc b/src/xenia/gpu/shader_translator.cc
+index 4c748af2a0..4d8d10a5fa 100644
+--- a/src/xenia/gpu/shader_translator.cc
++++ b/src/xenia/gpu/shader_translator.cc
+@@ -770,6 +770,8 @@ void Shader::GatherAluResultInformation(const InstructionResult& result,
+       if (on_every_path) {
+         writes_color_targets_on_every_path_ |= uint32_t(1)
+                                                << result.storage_index;
++        always_written_color_components_ |= used_write_mask
++                                            << (4 * result.storage_index);
+       }
+       break;
+     case InstructionStorageTarget::kDepth:
+diff --git a/src/xenia/gpu/shared_memory.cc b/src/xenia/gpu/shared_memory.cc
+index ba07aded8f..62655ca652 100644
+--- a/src/xenia/gpu/shared_memory.cc
++++ b/src/xenia/gpu/shared_memory.cc
+@@ -239,6 +239,8 @@ SharedMemory::WatchHandle SharedMemory::WatchMemoryRange(
+   range->callback_argument = callback_argument;
+   range->page_first = watch_page_first;
+   range->page_last = watch_page_last;
++  range->address_first = start;
++  range->address_last = start + (length - 1);
+ 
+   // Allocate and link the nodes.
+   WatchNode* node_previous = nullptr;
+@@ -279,7 +281,8 @@ void SharedMemory::UnwatchMemoryRange(WatchHandle handle) {
+ }
+ 
+ void SharedMemory::FireWatches(uint32_t page_first, uint32_t page_last,
+-                               bool invalidated_by_gpu) {
++                               bool invalidated_by_gpu, uint32_t written_first,
++                               uint32_t written_last) {
+   uint32_t address_first = page_first << page_size_log2_;
+   uint32_t address_last =
+       (page_last << page_size_log2_) + ((1 << page_size_log2_) - 1);
+@@ -311,7 +314,9 @@ void SharedMemory::FireWatches(uint32_t page_first, uint32_t page_last,
+       if (node) {
+         swcache::PrefetchL1(node);
+       }
+-      if (page_first <= range->page_last && page_last >= range->page_first) {
++      if (page_first <= range->page_last && page_last >= range->page_first &&
++          written_first <= range->address_last &&
++          written_last >= range->address_first) {
+         range->callback(global_lock, range->callback_context,
+                         range->callback_data, range->callback_argument,
+                         invalidated_by_gpu);
+@@ -342,7 +347,7 @@ void SharedMemory::RangeWrittenByGpu(uint32_t start, uint32_t length,
+ 
+   // Trigger modification callbacks so, for instance, resolved data is loaded to
+   // the texture.
+-  FireWatches(page_first, page_last, true);
++  FireWatches(page_first, page_last, true, start, end);
+ 
+   // Mark the range as valid (so pages are not reuploaded until modified by the
+   // CPU) and watch it so the CPU can reuse it and this will be caught.
+diff --git a/src/xenia/gpu/shared_memory.h b/src/xenia/gpu/shared_memory.h
+index 89e024fd9e..7549784fbe 100644
+--- a/src/xenia/gpu/shared_memory.h
++++ b/src/xenia/gpu/shared_memory.h
+@@ -288,6 +288,10 @@ class SharedMemory {
+         WatchNode* node_first;
+         uint32_t page_first;
+         uint32_t page_last;
++        // The bytes watched: a GPU write, whose extent is known to the byte,
++        // only fires the watches it overlaps.
++        uint32_t address_first;
++        uint32_t address_last;
+       };
+       WatchRange* next_free;
+     };
+@@ -329,9 +333,13 @@ class SharedMemory {
+   uint32_t trace_download_page_count_ = 0;
+ 
+   // Triggers the watches (global and per-range), removing triggered range
+-  // watches.
++  // watches. With written_first / written_last, the bytes that changed, only
++  // the range watches overlapping them are triggered: a watch that merely
++  // shares a page with a GPU write keeps what it watches (with 16 KB host
++  // pages most neighbouring 4 KB-aligned textures share one).
+   void FireWatches(uint32_t page_first, uint32_t page_last,
+-                   bool invalidated_by_gpu);
++                   bool invalidated_by_gpu, uint32_t written_first = 0,
++                   uint32_t written_last = UINT32_MAX);
+   // Unlinks and frees the range and its nodes. Call this in the global critical
+   // region.
+   void UnlinkWatchRange(WatchRange* range);
+diff --git a/src/xenia/gpu/spirv_shader_translator.cc b/src/xenia/gpu/spirv_shader_translator.cc
+index cc34e1ebdf..5e2a6240ed 100644
+--- a/src/xenia/gpu/spirv_shader_translator.cc
++++ b/src/xenia/gpu/spirv_shader_translator.cc
+@@ -1435,6 +1435,11 @@ void SpirvShaderTranslator::ProcessLabel(uint32_t cf_index) {
+     return;
+   }
+ 
++  // Writes after a label may reach it by jumping back. Writes skipped by
++  // jumping forward are already in main_interpolators_unmodified_.
++  main_interpolators_unmodified_ &=
++      ~current_shader().GetRegisterComponentsWrittenBeforeReentering(cf_index);
++
+   // Writes after a label may reach it by jumping back. Writes skipped by
+   // jumping forward are already in main_interpolators_unmodified_.
+   main_interpolators_unmodified_ &=
+@@ -2971,6 +2976,39 @@ void SpirvShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
+         position_v2);
+     spv::Id position_final = select_rect_list_value(
+         position_v0, position_v1, position_v2, position_v3, type_float4_);
++    // A zero W that the hardware takes the reciprocal of puts the vertex at
++    // infinity along its XY, so a rectangle of such vertices covers the whole
++    // scissor (4D53085B writes the alpha of its character preview with a
++    // (x, y, 0, 0) rectangle). The host rasterizer is not given a W of 0, as
++    // what it draws for a primitive with no finite vertex differs between
++    // hosts, down to nothing: the XY is scaled far outside the viewport and W
++    // is made 1 instead.
++    {
++      spv::Id position_final_w =
++          builder_->createCompositeExtract(position_final, type_float_, 3);
++      spv::Id is_w_zero = builder_->createBinOp(
++          spv::OpLogicalAnd, type_bool_, is_w_not_reciprocal,
++          builder_->createBinOp(spv::OpFOrdEqual, type_bool_, position_final_w,
++                                const_float_0_));
++      uint_vector_temp_.clear();
++      uint_vector_temp_.push_back(0);
++      uint_vector_temp_.push_back(1);
++      spv::Id position_infinite_xy = builder_->createNoContractionBinOp(
++          spv::OpVectorTimesScalar, type_float2_,
++          builder_->createRvalueSwizzle(spv::NoPrecision, type_float2_,
++                                        position_final, uint_vector_temp_),
++          builder_->makeFloatConstant(float(1 << 20)));
++      id_vector_temp_.clear();
++      id_vector_temp_.push_back(position_infinite_xy);
++      id_vector_temp_.push_back(
++          builder_->createCompositeExtract(position_final, type_float_, 2));
++      id_vector_temp_.push_back(const_float_1_);
++      position_final = builder_->createTriOp(
++          spv::OpSelect, type_float4_,
++          builder_->smearScalar(spv::NoPrecision, is_w_zero, type_bool4_),
++          builder_->createCompositeConstruct(type_float4_, id_vector_temp_),
++          position_final);
++    }
+     position_final = builder_->createTriOp(
+         spv::OpSelect, type_float4_,
+         builder_->smearScalar(spv::NoPrecision, rect_positions_have_nan,
+diff --git a/src/xenia/gpu/vulkan/vulkan_command_processor.cc b/src/xenia/gpu/vulkan/vulkan_command_processor.cc
+index a144733598..e9e8b0d404 100644
+--- a/src/xenia/gpu/vulkan/vulkan_command_processor.cc
++++ b/src/xenia/gpu/vulkan/vulkan_command_processor.cc
+@@ -3886,8 +3886,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
+ 
+     // Compute which color render targets are used.
+     normalized_color_mask =
+-        pixel_shader ? draw_util::GetNormalizedColorMask(
+-                           regs, pixel_shader->writes_color_targets())
++        pixel_shader ? draw_util::GetNormalizedColorMask(regs, *pixel_shader)
+                      : 0;
+     apply_host_depth_polygon_offset =
+         pixel_shader && !pixel_shader->writes_depth() &&
+diff --git a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
+index 8dd7e05763..5ba6795c57 100644
+--- a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
++++ b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
+@@ -757,14 +757,9 @@ bool VulkanPipelineCache::ConfigurePipeline(
+   if (description.tessellation_mode != PipelineTessellationMode::kNone) {
+     tessellation_vertex_shader =
+         GetTessellationVertexShader(description.tessellation_mode);
+-    // Determine if we should use multi-control-point hull shaders.
+-    // For adaptive mode, we always use multi-control-point (per-edge factors).
+-    // For discrete/continuous, the host vertex shader type determines this.
+-    bool use_control_point_count =
+-        (description.tessellation_mode == PipelineTessellationMode::kAdaptive);
+     tessellation_control_shader = GetTessellationControlShader(
+         description.tessellation_mode, description.tessellation_patch,
+-        use_control_point_count);
++        UsesPerCornerControlPoints(description));
+     if (tessellation_vertex_shader == VK_NULL_HANDLE ||
+         tessellation_control_shader == VK_NULL_HANDLE) {
+       XELOGE(
+@@ -1866,6 +1861,21 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
+   return shader_module;
+ }
+ 
++bool VulkanPipelineCache::UsesPerCornerControlPoints(
++    const PipelineDescription& description) {
++  if (description.tessellation_mode == PipelineTessellationMode::kAdaptive) {
++    return true;
++  }
++  const Shader::HostVertexShaderType host_vertex_shader_type =
++      SpirvShaderTranslator::Modification(
++          description.vertex_shader_modification)
++          .vertex.host_vertex_shader_type;
++  return host_vertex_shader_type ==
++             Shader::HostVertexShaderType::kTriangleDomainCPIndexed ||
++         host_vertex_shader_type ==
++             Shader::HostVertexShaderType::kQuadDomainCPIndexed;
++}
++
+ VkShaderModule VulkanPipelineCache::GetTessellationControlShader(
+     PipelineTessellationMode mode, PipelineTessellationPatchType patch_type,
+     bool use_control_point_count) const {
+@@ -2594,12 +2604,10 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
+   tessellation_state.sType =
+       VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO;
+   if (is_tessellated) {
+-    // Determine patch control point count based on mode and patch type.
+-    // For adaptive mode, we use the actual patch corner count (3 for triangles,
+-    // 4 for quads) since each control point has its own edge factor.
+-    // For discrete/continuous modes, we use 1 control point (the Xenos vertex
+-    // shader receives the patch index and computes all corners internally).
+-    if (description.tessellation_mode == PipelineTessellationMode::kAdaptive) {
++    // Triangle and quad lists and adaptive patches take all corners per patch,
++    // like the 3 and 4 control point patch lists on Direct3D 12. Only
++    // non-adaptive patch-indexed draws use a single control point.
++    if (UsesPerCornerControlPoints(description)) {
+       tessellation_state.patchControlPoints =
+           (description.tessellation_patch ==
+            PipelineTessellationPatchType::kTriangle)
+@@ -3098,11 +3106,10 @@ const char* VulkanPipelineCache::QueueStoredPipeline(
+       PipelineTessellationMode::kNone) {
+     tessellation_vertex_shader =
+         GetTessellationVertexShader(pipeline_description.tessellation_mode);
+-    bool use_control_point_count = (pipeline_description.tessellation_mode ==
+-                                    PipelineTessellationMode::kAdaptive);
+     tessellation_control_shader = GetTessellationControlShader(
+         pipeline_description.tessellation_mode,
+-        pipeline_description.tessellation_patch, use_control_point_count);
++        pipeline_description.tessellation_patch,
++        UsesPerCornerControlPoints(pipeline_description));
+     if (tessellation_vertex_shader == VK_NULL_HANDLE ||
+         tessellation_control_shader == VK_NULL_HANDLE) {
+       return "tessellation shaders failed";
+diff --git a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h
+index 5f6a8950c1..f11ea8e1f0 100644
+--- a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h
++++ b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h
+@@ -536,6 +536,9 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
+     return render_target_cache_.last_update_alpha_7e3_companions();
+   }
+ 
++  static bool UsesPerCornerControlPoints(
++      const PipelineDescription& description);
++
+   // Get the appropriate tessellation control shader (hull shader) module.
+   VkShaderModule GetTessellationControlShader(
+       PipelineTessellationMode mode, PipelineTessellationPatchType patch_type,
+diff --git a/src/xenia/kernel/kernel_state.cc b/src/xenia/kernel/kernel_state.cc
+index e804ac8a50..6b89f9d68a 100644
+--- a/src/xenia/kernel/kernel_state.cc
++++ b/src/xenia/kernel/kernel_state.cc
+@@ -94,6 +94,7 @@ KernelState::KernelState(Emulator* emulator)
+ }
+ 
+ KernelState::~KernelState() {
++  CancelDelayed();
+   // Before anything a timer callback touches goes away.
+   XTimer::CancelAll();
+ 
+@@ -1324,6 +1325,41 @@ std::vector<uint32_t> KernelState::GetAllThreadIDs() {
+   return thread_ids;
+ }
+ 
++void KernelState::RunDelayed(std::chrono::milliseconds delay,
++                             std::function<void()> callback) {
++  std::lock_guard lock(delayed_mutex_);
++  if (delayed_stopped_) {
++    return;
++  }
++  std::erase_if(delayed_, [](const auto& item) { return item.expired(); });
++  delayed_.push_back(xe::threading::QueueTimerOnce(
++      [callback = std::move(callback)](void*) { callback(); }, nullptr,
++      xe::threading::TimerQueueWaitItem::clock::now() + delay));
++}
++
++void KernelState::CancelDelayed() {
++  {
++    std::lock_guard lock(delayed_mutex_);
++    delayed_stopped_ = true;
++  }
++  // Nothing is added any more, and Disarm waits for a running callback.
++  for (const auto& weak_item : delayed_) {
++    if (const auto item = weak_item.lock()) {
++      item->Disarm();
++    }
++  }
++}
++
++static uint32_t SignedInUserMask(KernelState* kernel_state) {
++  uint32_t mask = 0;
++  for (uint32_t i = 0; i < XUserMaxUserCount; ++i) {
++    if (kernel_state->xam_state()->IsUserSignedIn(i)) {
++      mask |= uint32_t(1) << i;
++    }
++  }
++  return mask;
++}
++
+ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
+   // Asked outside the global lock, which XNet callbacks take while holding
+   // XNet's own lock.
+@@ -1352,6 +1388,13 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
+       listener->EnqueueNotification(kXNotificationSystemStorageDevicesChanged,
+                                     0);
+     }
++  } else if (listener->mask() == (kXNotifySystem | kXNotifyLive)) {
++    // A later listener for both system and Live messages gets the signed-in
++    // users again (from the Netplay fork): 4E4D07ED and 58410869 can't create
++    // Live sessions, and 4D5307D4 won't open its Live menus, without it. Held
++    // as 55530825 reads its listener once before it can handle a sign-in.
++    listener->HoldNotification(kXNotificationSystemSignInChanged,
++                               SignedInUserMask(this));
+   }
+   if (!has_notified_live_startup_ && listener->mask() & kXNotifyLive) {
+     has_notified_live_startup_ = true;
+diff --git a/src/xenia/kernel/kernel_state.h b/src/xenia/kernel/kernel_state.h
+index 4484903c32..67a76538b6 100644
+--- a/src/xenia/kernel/kernel_state.h
++++ b/src/xenia/kernel/kernel_state.h
+@@ -12,14 +12,17 @@
+ 
+ #include <atomic>
+ #include <bitset>
++#include <chrono>
+ #include <condition_variable>
+ #include <deque>
+ #include <functional>
+ #include <list>
++#include <memory>
+ #include <mutex>
+ #include <vector>
+ 
+ #include "xenia/base/bit_map.h"
++#include "xenia/base/threading_timer_queue.h"
+ #include "xenia/cpu/backend/backend.h"
+ #include "xenia/cpu/export_resolver.h"
+ #include "xenia/kernel/guest_scheduler.h"
+@@ -375,6 +378,11 @@ class KernelState {
+       uint32_t overlapped_ptr, std::function<void()> pre_callback = nullptr,
+       std::function<void()> post_callback = nullptr);
+ 
++  // Runs |callback| on the timer thread after |delay|, or never if the kernel
++  // is torn down before.
++  void RunDelayed(std::chrono::milliseconds delay,
++                  std::function<void()> callback);
++
+   uint32_t notification_position_ = 2;
+   XDeploymentType deployment_type_ = XDeploymentType::kOther;
+   // Launch media mount path, titles can repoint GAME: and D: but not this.
+@@ -503,6 +511,12 @@ class KernelState {
+   // does with its own at 0x801A5DE0.
+   uint32_t title_loader_lock_ = 0;
+ 
++  void CancelDelayed();
++
++  std::mutex delayed_mutex_;
++  std::vector<std::weak_ptr<xe::threading::TimerQueueWaitItem>> delayed_;
++  bool delayed_stopped_ = false;
++
+   std::atomic<bool> dispatch_thread_running_;
+   object_ref<XHostThread> dispatch_thread_;
+   // Guards the dispatch queue, which a timer expiry pushes to while a timer
+diff --git a/src/xenia/kernel/xam/content_manager.cc b/src/xenia/kernel/xam/content_manager.cc
+index 4bb4a577c7..5ce904c071 100644
+--- a/src/xenia/kernel/xam/content_manager.cc
++++ b/src/xenia/kernel/xam/content_manager.cc
+@@ -1408,8 +1408,9 @@ bool ContentManager::UpdateSpaData(vfs::Entry* spa_file_update) {
+   std::vector<uint8_t> data(spa_file_update->size());
+ 
+   size_t read_bytes = 0;
+-  if (file->ReadSync(std::span<uint8_t>(data.data(), spa_file_update->size()),
+-                     0, &read_bytes) != X_STATUS_SUCCESS) {
++  const X_STATUS result = file->ReadSync(data, 0, &read_bytes);
++  file->Destroy();
++  if (result != X_STATUS_SUCCESS || read_bytes != data.size()) {
+     return false;
+   }
+ 
+diff --git a/src/xenia/kernel/xam/xam_content.cc b/src/xenia/kernel/xam/xam_content.cc
+index 59d5bc0f9b..9d2760f6a1 100644
+--- a/src/xenia/kernel/xam/xam_content.cc
++++ b/src/xenia/kernel/xam/xam_content.cc
+@@ -825,6 +825,23 @@ dword_result_t XamContentSetThumbnail_entry(
+ }
+ DECLARE_XAM_EXPORT1(XamContentSetThumbnail, kContent, kImplemented);
+ 
++dword_result_t XamContentSetThumbnailInternal_entry(lpvoid_t content_data_ptr,
++                                                    lpvoid_t buffer_ptr,
++                                                    dword_t buffer_size) {
++  if (!content_data_ptr || (buffer_size && !buffer_ptr)) {
++    return X_ERROR_INVALID_PARAMETER;
++  }
++  const auto* internal = content_data_ptr.as<const XCONTENT_DATA_INTERNAL*>();
++  XCONTENT_AGGREGATE_DATA content_data = *content_data_ptr.as<XCONTENT_DATA*>();
++  content_data.xuid = internal->xuid;
++  content_data.title_id = internal->title_id;
++  const uint8_t* image = buffer_ptr.as<const uint8_t*>();
++  return kernel_state()->content_manager()->SetContentThumbnail(
++      internal->xuid, content_data,
++      std::vector<uint8_t>(image, image + buffer_size));
++}
++DECLARE_XAM_EXPORT1(XamContentSetThumbnailInternal, kContent, kImplemented);
++
+ // xam's three built-in images, such as the default content thumbnail. They
+ // aren't shipped so a caller goes without, as for an image xam has no data for.
+ dword_result_t XamGetDefaultImage_entry(dword_t image_id, lpdword_t image_ptr,
+@@ -912,7 +929,18 @@ dword_result_t XamSwapDisc_entry(
+   // Mount to Cdrom0 so the game: symlink points to the new disc
+   auto mount_path = "\\Device\\Cdrom0";
+ 
+-  kernel_state()->emulator()->EjectDisc();
++  if (kernel_state()->emulator()->UsesEmulatedDrive()) {
++    // The dashboard's drive also forgets the disc put in through its tray.
++    kernel_state()->emulator()->EjectDisc();
++  } else if (filesystem->ResolvePath(mount_path) != NULL) {
++    // Unmount the current disc. A game keeps the handles it holds on it open.
++    // So nothing mounts from the disc between closing its packages and
++    // unmounting it.
++    auto global_lock = global_critical_region::AcquireDirect();
++    kernel_state()->content_manager()->ClosePackagesMountedFrom(
++        filesystem->GetDevice(mount_path));
++    filesystem->UnregisterDevice(mount_path);
++  }
+ 
+   std::u16string text_message = xe::load_and_swap<std::u16string>(
+       kernel_state()->memory()->TranslateVirtual(error_message->stringTextPtr));
+diff --git a/src/xenia/kernel/xam/xam_info.cc b/src/xenia/kernel/xam/xam_info.cc
+index 4bfe361cb2..d6d8a50f9d 100644
+--- a/src/xenia/kernel/xam/xam_info.cc
++++ b/src/xenia/kernel/xam/xam_info.cc
+@@ -626,9 +626,8 @@ dword_result_t XamLoaderGetLaunchData_entry(lpvoid_t buffer_ptr,
+   XELOGI("XamLoaderGetLaunchData: buffer_size={} copied={} data={}",
+          uint32_t(buffer_size), copy_size,
+          HexBytes(loader_data.launch_data, kLaunchDataLogBytes));
+-  // Launch data is handed out once so it can't reach the next title.
+-  loader_data.launch_data_present = false;
+-  loader_data.launch_data.clear();
++  // Kept for the life of the title, as on a console: every module may read it.
++  // The next title gets a fresh xam module.
+   return X_ERROR_SUCCESS;
+ }
+ DECLARE_XAM_EXPORT1(XamLoaderGetLaunchData, kNone, kSketchy);
+diff --git a/src/xenia/kernel/xam/xam_net.cc b/src/xenia/kernel/xam/xam_net.cc
+index 59e93dd2e0..6362a9468e 100644
+--- a/src/xenia/kernel/xam/xam_net.cc
++++ b/src/xenia/kernel/xam/xam_net.cc
+@@ -1058,6 +1058,22 @@ dword_result_t NetDll_XNetQosServiceLookup_entry(dword_t caller, dword_t flags,
+ }
+ DECLARE_XAM_EXPORT1(NetDll_XNetQosServiceLookup, kNetworking, kImplemented);
+ 
++// Counts of the QoS probes a listener answered. Hosts poll it while they
++// wait for players. Nothing is counted, so every count is 0.
++dword_result_t NetDll_XNetQosGetListenStats_entry(dword_t caller,
++                                                  lpvoid_t session_id,
++                                                  lpdword_t stats_ptr) {
++  constexpr uint32_t kStatsSize = 0x1C;  // XNQOSLISTENSTATS
++  if (!session_id || !stats_ptr || stats_ptr[0] != kStatsSize) {
++    return uint32_t(X_WSAError::X_WSAEINVAL);
++  }
++  for (uint32_t i = 1; i < kStatsSize / 4; ++i) {
++    stats_ptr[i] = 0;
++  }
++  return 0;
++}
++DECLARE_XAM_EXPORT1(NetDll_XNetQosGetListenStats, kNetworking, kStub);
++
+ dword_result_t NetDll_XNetQosLookup_entry(
+     dword_t caller, dword_t xnaddr_count, lpdword_t xnaddrs, lpdword_t xnkids,
+     lpdword_t xnkeys, dword_t gateway_count, lpvoid_t gateways,
+diff --git a/src/xenia/kernel/xam/xam_profile.cc b/src/xenia/kernel/xam/xam_profile.cc
+index e57c58343e..d87bf01365 100644
+--- a/src/xenia/kernel/xam/xam_profile.cc
++++ b/src/xenia/kernel/xam/xam_profile.cc
+@@ -142,6 +142,21 @@ dword_result_t XamProfileGetCreationStatus_entry(
+ }
+ DECLARE_XAM_EXPORT1(XamProfileGetCreationStatus, kNone, kSketchy);
+ 
++dword_result_t XamProfileLoadAccountInfo_entry(
++    dword_t device_id, qword_t xuid, pointer_t<X_XAMACCOUNTINFO> account_ptr) {
++  if (!account_ptr || !xuid) {
++    return X_ERROR_INVALID_PARAMETER;
++  }
++  const X_XAMACCOUNTINFO* account =
++      kernel_state()->xam_state()->profile_manager()->GetAccount(xuid);
++  if (!account) {
++    return X_ERROR_INVALID_PARAMETER;
++  }
++  *account_ptr = *account;
++  return X_ERROR_SUCCESS;
++}
++DECLARE_XAM_EXPORT1(XamProfileLoadAccountInfo, kNone, kSketchy);
++
+ }  // namespace xam
+ }  // namespace kernel
+ }  // namespace xe
+diff --git a/src/xenia/kernel/xam/xam_task.cc b/src/xenia/kernel/xam/xam_task.cc
+index 1040bee0c0..4bb1ef96cd 100644
+--- a/src/xenia/kernel/xam/xam_task.cc
++++ b/src/xenia/kernel/xam/xam_task.cc
+@@ -41,6 +41,7 @@ struct TaskPool::State {
+   struct Task {
+     uint32_t callback;
+     uint32_t message;
++    object_ref<XEvent> done;
+   };
+   std::mutex mutex;
+   std::deque<Task> tasks;
+@@ -86,13 +87,14 @@ bool TaskPool::Start() {
+   return true;
+ }
+ 
+-bool TaskPool::Queue(uint32_t callback, uint32_t message) {
++bool TaskPool::Queue(uint32_t callback, uint32_t message,
++                     object_ref<XEvent> done) {
+   if (!Start()) {
+     return false;
+   }
+   {
+     std::lock_guard lock(state_->mutex);
+-    state_->tasks.push_back({callback, message});
++    state_->tasks.push_back({callback, message, std::move(done)});
+   }
+   state_->ready->set_priority_increment(1);
+   return state_->ready->ReleaseSemaphore(1, nullptr);
+@@ -111,13 +113,16 @@ void TaskPool::Work(KernelState* kernel_state, State& state) {
+       if (state.tasks.empty()) {
+         continue;
+       }
+-      task = state.tasks.front();
++      task = std::move(state.tasks.front());
+       state.tasks.pop_front();
+     }
+     thread->SetBasePriority(0);
+     uint64_t args[] = {task.message};
+     kernel_state->processor()->Execute(thread_state, task.callback, args,
+                                        std::size(args));
++    if (task.done) {
++      task.done->Set(0, false);
++    }
+   }
+ }
+ 
+@@ -156,9 +161,6 @@ dword_result_t XamTaskSchedule_entry(lpvoid_t callback, lpvoid_t message,
+                                      pointer_t<X_TASK_ARGS> optional_ptr,
+                                      lpdword_t handle_ptr,
+                                      const ppc_context_t& ctx) {
+-  // TODO(gibbed): figure out what this is for
+-  *handle_ptr = 12345;
+-
+   uint32_t flags = 0;
+   uint32_t value2 = 0;
+   if (optional_ptr) {
+@@ -168,13 +170,25 @@ dword_result_t XamTaskSchedule_entry(lpvoid_t callback, lpvoid_t message,
+   }
+   const uint32_t type = flags & kTaskTypeMask;
+   if (!type || type == kTaskTypePooled) {
++    // The caller closes the handle, so it has to be one of its own.
++    object_ref<XEvent> done;
++    if (handle_ptr) {
++      done = object_ref<XEvent>(new XEvent(kernel_state()));
++      done->Initialize(true, false);
++    }
+     if (!kernel_state()
+              ->GetKernelModule<XamModule>("xam.xex")
+              ->task_pool()
+-             .Queue(callback.guest_address(), message.guest_address())) {
++             .Queue(callback.guest_address(), message.guest_address(), done)) {
+       XELOGE("XAM task queueing failed");
++      if (done) {
++        done->ReleaseHandle();
++      }
+       return X_STATUS_UNSUCCESSFUL;
+     }
++    if (done) {
++      *handle_ptr = done->handle();
++    }
+     XELOGD("XAM task ({:08X}) queued to the pool", callback.guest_address());
+     return X_STATUS_SUCCESS;
+   }
+@@ -211,6 +225,11 @@ dword_result_t XamTaskSchedule_entry(lpvoid_t callback, lpvoid_t message,
+     return result;
+   }
+ 
++  if (handle_ptr) {
++    // The thread keeps a reference of its own until it exits.
++    *handle_ptr = thread->handle();
++  }
++
+   if (dedicated) {
+     if (KeepsForeground(flags)) {
+       // XAM's KeSetPriorityClassThread(1) gives the thread the title's
+diff --git a/src/xenia/kernel/xam/xam_task.h b/src/xenia/kernel/xam/xam_task.h
+index 5237cda326..67d8f82aa1 100644
+--- a/src/xenia/kernel/xam/xam_task.h
++++ b/src/xenia/kernel/xam/xam_task.h
+@@ -14,6 +14,7 @@
+ #include <memory>
+ #include <mutex>
+ 
++#include "xenia/kernel/xevent.h"
+ #include "xenia/kernel/xthread.h"
+ 
+ namespace xe {
+@@ -31,8 +32,9 @@ class TaskPool {
+ 
+   // Starts the workers, which XAM has waiting before a title runs.
+   bool Start();
+-  // Queues |callback| to run with |message| on a worker.
+-  bool Queue(uint32_t callback, uint32_t message);
++  // Queues |callback| to run with |message| on a worker, which then signals
++  // |done| if there is one.
++  bool Queue(uint32_t callback, uint32_t message, object_ref<XEvent> done);
+ 
+  private:
+   static constexpr size_t kWorkerCount = 6;
+diff --git a/src/xenia/kernel/xam/xam_ui.cc b/src/xenia/kernel/xam/xam_ui.cc
+index 3e8c6beef9..e115bbb759 100644
+--- a/src/xenia/kernel/xam/xam_ui.cc
++++ b/src/xenia/kernel/xam/xam_ui.cc
+@@ -122,12 +122,10 @@ X_RESULT xeXamDispatchDialog(std::function<T*()> create_dialog,
+     return completion->result;
+   };
+   auto post = []() {
+-    std::jthread t([] {
+-      xe::threading::Sleep(kUIDelayMillis);
++    kernel_state()->RunDelayed(kUIDelayMillis, []() {
+       kernel_state()->xam_state()->is_xam_dialog_present_.store(false);
+       kernel_state()->BroadcastNotification(kXNotificationSystemUI, false);
+     });
+-    t.detach();
+   };
+   if (!overlapped) {
+     pre();
+@@ -198,12 +196,9 @@ X_RESULT xeXamDispatchWithoutDialog(std::function<X_RESULT()> run_callback,
+     xe::threading::Sleep(std::chrono::milliseconds(25));
+   };
+   auto post = []() {
+-    std::jthread t([]() {
+-      xe::threading::Sleep(kUIDelayMillis);
++    kernel_state()->RunDelayed(kUIDelayMillis, []() {
+       kernel_state()->BroadcastNotification(kXNotificationSystemUI, false);
+     });
+-
+-    t.detach();
+   };
+   if (!overlapped) {
+     pre();
+@@ -224,14 +219,10 @@ X_RESULT xeXamDispatchDialogAsync(std::function<T*()> create_dialog,
+   auto on_close = [close_callback](T* dialog) {
+     close_callback(dialog);
+ 
+-    auto run = []() -> void {
+-      xe::threading::Sleep(kUIDelayMillis);
++    kernel_state()->RunDelayed(kUIDelayMillis, []() {
+       kernel_state()->xam_state()->is_xam_dialog_present_.store(false);
+       kernel_state()->BroadcastNotification(kXNotificationSystemUI, false);
+-    };
+-
+-    std::thread thread(run);
+-    thread.detach();
++    });
+   };
+   if (!xeXamShowDialog<T>(create_dialog, on_close)) {
+     kernel_state()->xam_state()->is_xam_dialog_present_.store(false);
+@@ -1226,8 +1217,7 @@ X_RESULT xeXamShowSigninUI(uint32_t user_index, uint32_t users_needed,
+     // The dashboard waits for the UI to show and then close.
+     kernel_state()->xam_state()->is_xam_dialog_present_.store(true);
+     kernel_state()->BroadcastNotification(kXNotificationSystemUI, true);
+-    std::thread([]() {
+-      xe::threading::Sleep(kUIDelayMillis);
++    kernel_state()->RunDelayed(kUIDelayMillis, []() {
+       // Like every sign-in notification, with the mask of all signed in slots.
+       uint32_t signed_in_mask = 0;
+       for (uint32_t i = 0; i < XUserMaxUserCount; i++) {
+@@ -1239,7 +1229,7 @@ X_RESULT xeXamShowSigninUI(uint32_t user_index, uint32_t users_needed,
+                                             signed_in_mask);
+       kernel_state()->xam_state()->is_xam_dialog_present_.store(false);
+       kernel_state()->BroadcastNotification(kXNotificationSystemUI, false);
+-    }).detach();
++    });
+     return X_ERROR_SUCCESS;
+   }
+ 
+@@ -1436,6 +1426,19 @@ dword_result_t XamShowGamerCardUI_entry(dword_t user_index) {
+ }
+ DECLARE_XAM_EXPORT1(XamShowGamerCardUI, kUserProfiles, kStub);
+ 
++// Another player's card ("View Gamer Card" in a lobby). Only signed-in profiles
++// have one to show.
++dword_result_t XamShowGamerCardUIForXUID_entry(dword_t user_index,
++                                               qword_t xuid_player) {
++  auto user = kernel_state()->xam_state()->GetUserProfile(user_index);
++  if (!user) {
++    return X_ERROR_ACCESS_DENIED;
++  }
++  return uint64_t(xuid_player) == user->xuid() ? xeXamShowProfileUI(user_index)
++                                               : X_RESULT(X_ERROR_SUCCESS);
++}
++DECLARE_XAM_EXPORT1(XamShowGamerCardUIForXUID, kUserProfiles, kImplemented);
++
+ dword_result_t XamShowEditProfileUI_entry(dword_t user_index) {
+   return xeXamShowProfileUI(user_index);
+ }
+diff --git a/src/xenia/kernel/xam/xam_user.cc b/src/xenia/kernel/xam/xam_user.cc
+index 3875420e7d..7d4fcbd8e1 100644
+--- a/src/xenia/kernel/xam/xam_user.cc
++++ b/src/xenia/kernel/xam/xam_user.cc
+@@ -270,6 +270,9 @@ uint32_t XamUserReadProfileSettingsEx(
+     return X_ERROR_INSUFFICIENT_BUFFER;
+   }
+ 
++  // Copied, since a title can reuse the lists once an overlapped call returns.
++  const std::vector<uint32_t> ids(setting_ids, setting_ids + setting_count);
++  const uint64_t xuid = xuids && xuid_count ? uint64_t(xuids[0]) : 0;
+   auto run = [=](uint32_t& extended_error, uint32_t& length) {
+     extended_error = 0;
+     length = 0;
+@@ -289,12 +292,11 @@ uint32_t XamUserReadProfileSettingsEx(
+     }
+ 
+     if (xuids) {
+-      uint64_t user_xuid = static_cast<uint64_t>(xuids[0]);
+-      if (!kernel_state()->xam_state()->IsUserSignedIn(user_xuid)) {
++      if (!kernel_state()->xam_state()->IsUserSignedIn(xuid)) {
+         extended_error = X_E_NO_SUCH_USER;
+         return X_ERROR_FUNCTION_FAILED;
+       }
+-      user_profile = kernel_state()->xam_state()->GetUserProfile(user_xuid);
++      user_profile = kernel_state()->xam_state()->GetUserProfile(xuid);
+     }
+ 
+     if (!user_profile) {
+@@ -316,7 +318,7 @@ uint32_t XamUserReadProfileSettingsEx(
+     std::fill_n(out_setting, setting_count, X_USER_PROFILE_SETTING{});
+ 
+     for (uint32_t n = 0; n < setting_count; ++n) {
+-      const uint32_t setting_id = setting_ids[n];
++      const uint32_t setting_id = ids[n];
+       if (!UserSetting::is_setting_valid(setting_id)) {
+         if (setting_id != 0) {
+           XELOGE(
+@@ -387,6 +389,13 @@ dword_result_t XamUserWriteProfileSettings_entry(
+     return X_ERROR_INVALID_PARAMETER;
+   }
+ 
++  // Copied, since a title can reuse the request once an overlapped call
++  // returns. 584111F7 fills the same one for each player in turn.
++  std::vector<UserSetting> values;
++  for (uint32_t n = 0; n < setting_count; ++n) {
++    values.emplace_back(&settings[n]);
++  }
++
+   auto run = [=](uint32_t& extended_error, uint32_t& length) {
+     bool was_avatar_setting_changed = false;
+     const uint8_t user_index_bit = (1 << user_index) & 0xF;
+@@ -401,8 +410,7 @@ dword_result_t XamUserWriteProfileSettings_entry(
+       return X_ERROR_NO_SUCH_USER;
+     }
+ 
+-    for (uint32_t n = 0; n < setting_count; ++n) {
+-      const UserSetting setting = UserSetting(&settings[n]);
++    for (const UserSetting& setting : values) {
+       if (setting.get_setting_id() ==
+           static_cast<uint32_t>(
+               UserSettingId::XPROFILE_GAMERCARD_AVATAR_INFO_1)) {
+diff --git a/src/xenia/kernel/xboxkrnl/xboxkrnl_crypt.cc b/src/xenia/kernel/xboxkrnl/xboxkrnl_crypt.cc
+index b433700eb3..d5817e7ad1 100644
+--- a/src/xenia/kernel/xboxkrnl/xboxkrnl_crypt.cc
++++ b/src/xenia/kernel/xboxkrnl/xboxkrnl_crypt.cc
+@@ -11,6 +11,7 @@
+ #include <cstring>
+ #include <random>
+ #include <tuple>
++#include <vector>
+ 
+ #include "xenia/base/logging.h"
+ #include "xenia/base/platform.h"
+@@ -504,6 +505,12 @@ void XeCryptBnQw_SwapDwQwLeBe_entry(pointer_t<uint64_t> qw_inp,
+ }
+ DECLARE_XBOXKRNL_EXPORT1(XeCryptBnQw_SwapDwQwLeBe, kNone, kImplemented);
+ 
++void XeCryptBnQw_Copy_entry(lpqword_t source, lpqword_t dest,
++                            dword_t num_qwords) {
++  std::memmove(dest, source, 8 * num_qwords);
++}
++DECLARE_XBOXKRNL_EXPORT1(XeCryptBnQw_Copy, kNone, kImplemented);
++
+ dword_result_t XeCryptBnQwNeRsaPubCrypt_entry(pointer_t<uint64_t> qw_a,
+                                               pointer_t<uint64_t> qw_b,
+                                               pointer_t<XECRYPT_RSA> rsa) {
+@@ -519,6 +526,110 @@ dword_result_t XeCryptBnQwNeRsaPubCrypt_entry(pointer_t<uint64_t> qw_a,
+ }
+ DECLARE_XBOXKRNL_EXPORT1(XeCryptBnQwNeRsaPubCrypt, kNone, kImplemented);
+ 
++// Builds the signature block that XeCryptBnQwBeSigVerify compares against, as a
++// XeCryptBnQwNe number. Based on ExCrypt (github.com/emoose/ExCrypt).
++void XeCryptBnQwBeSigFormat_entry(pointer_t<XECRYPT_SIG> sig, lpvoid_t hash,
++                                  lpvoid_t salt) {
++  // Built as a big-endian number: zero padding, 1, the salt, a hash of the
++  // inputs, then 0xBC
++  uint8_t block[sizeof(XECRYPT_SIG)] = {};
++  block[0xE0] = 1;
++  std::memcpy(&block[0xE1], salt, 0xA);
++  block[0xFF] = 0xBC;
++
++  XeCryptSha(block, 8, hash.as<uint8_t*>(), 0x14, salt.as<uint8_t*>(), 0xA,
++             &block[0xEB], 0x14);
++
++  // Everything before the hash is encrypted with it
++  XeCryptRc4_entry(&block[0xEB], 0x14, block, 0xEB);
++  block[0] &= 0x7F;
++
++  // Reverse the qword order
++  uint8_t* out = reinterpret_cast<uint8_t*>(sig.host_address());
++  for (size_t i = 0; i < sizeof(block) / 8; i++) {
++    std::memcpy(out + i * 8, block + sizeof(block) - (i + 1) * 8, 8);
++  }
++}
++DECLARE_XBOXKRNL_EXPORT1(XeCryptBnQwBeSigFormat, kNone, kImplemented);
++
++qword_result_t XeCryptBnQwNeModInv_entry(qword_t input) {
++  uint64_t intermediate = input;
++  // Compute the 2-adic of qw such that: result = -1 + input^2
++  uint64_t result = (intermediate * 3) ^ 2;
++  intermediate = 1 - (result * intermediate);
++
++  // Raise it to another 32 such that: result = -1 + input^64
++  for (uint32_t i = 5; i < 32; i <<= 1) {
++    result = result * (intermediate + 1);
++    intermediate = intermediate * intermediate;
++  }
++
++  // Done
++  result = result * (intermediate + 1);
++  return result;
++}
++DECLARE_XBOXKRNL_EXPORT1(XeCryptBnQwNeModInv, kNone, kImplemented);
++
++// Montgomery multiplication: out = a * b / 2^(64 * size) mod modulus, where
++// inverse is modulus[0]^-1 mod 2^64 from XeCryptBnQwNeModInv. Like the kernel,
++// this keeps the sums of a * b and m * modulus apart and subtracts them at the
++// end, adding the modulus back unless the first sum is larger.
++void XeCryptBnQwNeModMul_entry(lpqword_t qw_a, lpqword_t qw_b, lpqword_t qw_out,
++                               qword_t inverse, lpqword_t modulus,
++                               dword_t size) {
++  using u128 = unsigned __int128;
++
++  const uint32_t n = size;
++  if (!n) {
++    return;
++  }
++
++  std::vector<uint64_t> ab(n), mn(n);
++  for (uint32_t i = 0; i < n; i++) {
++    uint64_t b = qw_b[i];
++    // Makes the low qwords of both sums equal, so they drop out of the shift
++    uint64_t m = (ab[0] - mn[0] + b * uint64_t(qw_a[0])) * uint64_t(inverse);
++
++    uint64_t ab_carry = 0;
++    uint64_t mn_carry = 0;
++    for (uint32_t j = 0; j < n; j++) {
++      const u128 t = u128(b) * uint64_t(qw_a[j]) + ab[j] + ab_carry;
++      const u128 u = u128(m) * uint64_t(modulus[j]) + mn[j] + mn_carry;
++      if (j) {
++        ab[j - 1] = uint64_t(t);
++        mn[j - 1] = uint64_t(u);
++      }
++      ab_carry = uint64_t(t >> 64);
++      mn_carry = uint64_t(u >> 64);
++    }
++    ab[n - 1] = ab_carry;
++    mn[n - 1] = mn_carry;
++  }
++
++  bool greater = false;
++  for (uint32_t i = n; i-- > 0;) {
++    if (ab[i] != mn[i]) {
++      greater = ab[i] > mn[i];
++      break;
++    }
++  }
++
++  // Inputs are only read above, so the output can overlap them
++  uint64_t carry = 0;
++  uint64_t borrow = 0;
++  for (uint32_t i = 0; i < n; i++) {
++    const u128 sum =
++        u128(ab[i]) + (greater ? 0 : uint64_t(modulus[i])) + carry;
++    carry = uint64_t(sum >> 64);
++    const uint64_t sum_low = uint64_t(sum);
++    uint64_t diff = sum_low - mn[i];
++    uint64_t next_borrow = sum_low < mn[i] || diff < borrow;
++    qw_out[i] = diff - borrow;
++    borrow = next_borrow;
++  }
++}
++DECLARE_XBOXKRNL_EXPORT1(XeCryptBnQwNeModMul, kNone, kImplemented);
++
+ dword_result_t XeCryptBnQwBeSigVerify_entry(pointer_t<XECRYPT_SIG> sig,
+                                             lpvoid_t hash, lpstring_t salt,
+                                             pointer_t<XECRYPT_RSA> rsa) {
+@@ -528,12 +639,67 @@ dword_result_t XeCryptBnQwBeSigVerify_entry(pointer_t<XECRYPT_SIG> sig,
+ }
+ DECLARE_XBOXKRNL_EXPORT1(XeCryptBnQwBeSigVerify, kNone, kStub);
+ 
++// Builds a PKCS #1 v1.5 signature block for a SHA-1 hash, stored as a
++// little-endian number. format selects the DigestInfo: 0 is the standard
++// one, 1 omits the NULL parameters and 2 leaves it out.
++// Based on ExCrypt (github.com/emoose/ExCrypt).
++static void XeCryptPkcs1Format(const uint8_t* hash, uint32_t format,
++                               uint8_t* sig, uint32_t sig_size) {
++  // Reversed DigestInfo prefixes, each ending with the 0x00 separator
++  static constexpr uint8_t kDigestInfo0[] = {0x14, 0x04, 0x00, 0x05, 0x1A, 0x02,
++                                             0x03, 0x0E, 0x2B, 0x05, 0x06, 0x09,
++                                             0x30, 0x21, 0x30, 0x00};
++  static constexpr uint8_t kDigestInfo1[] = {0x14, 0x04, 0x1A, 0x02, 0x03,
++                                             0x0E, 0x2B, 0x05, 0x06, 0x07,
++                                             0x30, 0x1F, 0x30, 0x00};
++
++  std::memset(sig, 0xFF, sig_size);
++
++  if (sig_size < 39 || sig_size > 512) {
++    return;
++  }
++
++  sig[sig_size - 1] = 0;
++  sig[sig_size - 2] = 1;
++  std::reverse_copy(hash, hash + 0x14, sig);
++
++  switch (format) {
++    case 0:
++      std::ranges::copy(kDigestInfo0, sig + 0x14);
++      break;
++    case 1:
++      std::ranges::copy(kDigestInfo1, sig + 0x14);
++      break;
++    case 2:
++      sig[0x14] = 0;
++      break;
++  }
++}
++
++void XeCryptBnDwLePkcs1Format_entry(lpvoid_t hash, dword_t format, lpvoid_t sig,
++                                    dword_t sig_size) {
++  XeCryptPkcs1Format(hash, format, sig, sig_size);
++}
++DECLARE_XBOXKRNL_EXPORT1(XeCryptBnDwLePkcs1Format, kNone, kImplemented);
++
+ dword_result_t XeCryptBnDwLePkcs1Verify_entry(lpvoid_t hash, lpvoid_t sig,
+                                               dword_t size) {
+-  // BOOL return value
+-  return 1;
++  if (size < 39 || size > 512) {
++    return false;
++  }
++
++  // Byte 0x16 is 0x00 in type 0 and 0x1A in type 1.
++  const uint8_t* sig_data = sig.as<const uint8_t*>();
++  uint32_t format = 0;
++  if (sig_data[0x16] != 0) {
++    format = sig_data[0x16] == 0x1A ? 1 : 2;
++  }
++
++  std::vector<uint8_t> expected(size);
++  XeCryptPkcs1Format(hash, format, expected.data(), size);
++  return std::memcmp(expected.data(), sig_data, size) == 0;
+ }
+-DECLARE_XBOXKRNL_EXPORT1(XeCryptBnDwLePkcs1Verify, kNone, kStub);
++DECLARE_XBOXKRNL_EXPORT1(XeCryptBnDwLePkcs1Verify, kNone, kImplemented);
+ 
+ dword_result_t XeKeysVerifyRSASignature_entry(dword_t key_index, lpvoid_t hash,
+                                               lpvoid_t sig) {
+@@ -658,6 +824,57 @@ void XeCryptHmacSha_entry(lpvoid_t key, dword_t key_size_in, lpvoid_t inp_1,
+ }
+ DECLARE_XBOXKRNL_EXPORT1(XeCryptHmacSha, kNone, kImplemented);
+ 
++dword_result_t XeCryptHmacShaVerify_entry(lpvoid_t key, dword_t key_size,
++                                          lpvoid_t inp_1, dword_t inp_1_size,
++                                          lpvoid_t inp_2, dword_t inp_2_size,
++                                          lpvoid_t inp_3, dword_t inp_3_size,
++                                          lpvoid_t ver, dword_t ver_size) {
++  uint8_t digest[0x14];
++  XeCryptHmacSha_entry(key, key_size, inp_1, inp_1_size, inp_2, inp_2_size,
++                       inp_3, inp_3_size, digest, sizeof(digest));
++
++  const size_t compare_size = std::min<size_t>(sizeof(digest), ver_size);
++  return std::memcmp(digest, ver, compare_size) == 0;
++}
++DECLARE_XBOXKRNL_EXPORT1(XeCryptHmacShaVerify, kNone, kImplemented);
++
++void XeCryptHmacMd5_entry(lpvoid_t key, dword_t key_size_in, lpvoid_t inp_1,
++                          dword_t inp_1_size, lpvoid_t inp_2,
++                          dword_t inp_2_size, lpvoid_t inp_3,
++                          dword_t inp_3_size, lpvoid_t out, dword_t out_size) {
++  uint8_t inner_pad[0x40];
++  uint8_t outer_pad[0x40];
++  std::memset(inner_pad, 0x36, sizeof(inner_pad));
++  std::memset(outer_pad, 0x5C, sizeof(outer_pad));
++  // Assumed to truncate long keys like XeCryptHmacSha.
++  const uint32_t key_size =
++      std::min<uint32_t>(key_size_in, uint32_t(sizeof(inner_pad)));
++  const uint8_t* key_data = key.as<const uint8_t*>();
++  for (uint32_t i = 0; i < key_size; ++i) {
++    inner_pad[i] ^= key_data[i];
++    outer_pad[i] ^= key_data[i];
++  }
++
++  uint8_t digest[0x10];
++  XECRYPT_MD5_STATE state;
++  XeCryptMd5Init(&state);
++  XeCryptMd5Update(&state, inner_pad, sizeof(inner_pad));
++  if (inp_1 && inp_1_size) {
++    XeCryptMd5Update(&state, inp_1.as<uint8_t*>(), inp_1_size);
++  }
++  if (inp_2 && inp_2_size) {
++    XeCryptMd5Update(&state, inp_2.as<uint8_t*>(), inp_2_size);
++  }
++  if (inp_3 && inp_3_size) {
++    XeCryptMd5Update(&state, inp_3.as<uint8_t*>(), inp_3_size);
++  }
++  XeCryptMd5Final(&state, digest, sizeof(digest));
++
++  XeCryptMd5(outer_pad, sizeof(outer_pad), digest, sizeof(digest), nullptr, 0,
++             out.as<uint8_t*>(), out_size);
++}
++DECLARE_XBOXKRNL_EXPORT1(XeCryptHmacMd5, kNone, kImplemented);
++
+ dword_result_t XeKeysGetKeyProperties_entry(dword_t key) {
+   if (X_Key_Properties.contains(key)) {
+     auto& key_info = X_Key_Properties.at(key);
+diff --git a/src/xenia/kernel/xboxkrnl/xboxkrnl_debug.cc b/src/xenia/kernel/xboxkrnl/xboxkrnl_debug.cc
+index be457ab977..50a8fb4922 100644
+--- a/src/xenia/kernel/xboxkrnl/xboxkrnl_debug.cc
++++ b/src/xenia/kernel/xboxkrnl/xboxkrnl_debug.cc
+@@ -10,6 +10,8 @@
+ #include <algorithm>
+ #include <cstring>
+ 
++#include <cstddef>
++
+ #include "xenia/base/debugging.h"
+ #include "xenia/base/logging.h"
+ #include "xenia/cpu/processor.h"
+@@ -45,8 +47,16 @@ void HandleSetThreadName(pointer_t<X_EXCEPTION_RECORD> record) {
+   // SetThreadName. FFS.
+   // https://msdn.microsoft.com/en-us/library/xcb2z8hs.aspx
+ 
+-  // TODO(benvanik): check record->number_parameters to make sure it's a
+-  // correct size.
++  // Flags isn't read, so only the words up to it are needed.
++  constexpr uint32_t kRequiredParameters =
++      offsetof(X_THREADNAME_INFO, flags) / sizeof(uint32_t);
++
++  if (record->number_parameters < kRequiredParameters) {
++    XELOGW("SetThreadName called with {} parameters",
++           static_cast<uint32_t>(record->number_parameters));
++    return;
++  }
++
+   auto thread_info =
+       reinterpret_cast<X_THREADNAME_INFO*>(&record->exception_information[0]);
+ 
+diff --git a/src/xenia/kernel/xboxkrnl/xboxkrnl_io.cc b/src/xenia/kernel/xboxkrnl/xboxkrnl_io.cc
+index 66a641ad34..d58086c47a 100644
+--- a/src/xenia/kernel/xboxkrnl/xboxkrnl_io.cc
++++ b/src/xenia/kernel/xboxkrnl/xboxkrnl_io.cc
+@@ -607,6 +607,50 @@ dword_result_t NtWriteFile_entry(dword_t file_handle, dword_t event_handle,
+ }
+ DECLARE_XBOXKRNL_EXPORT1(NtWriteFile, kFileSystem, kImplemented);
+ 
++dword_result_t NtWriteFileGather_entry(
++    dword_t file_handle, dword_t event_handle, lpvoid_t apc_routine_ptr,
++    lpvoid_t apc_context, pointer_t<X_IO_STATUS_BLOCK> io_status_block,
++    lpdword_t segment_array, dword_t length, lpqword_t byte_offset_ptr) {
++  X_STATUS result = X_STATUS_SUCCESS;
++
++  auto ev = kernel_state()->object_table()->LookupObject<XEvent>(event_handle);
++  if (event_handle && !ev) {
++    result = X_STATUS_INVALID_HANDLE;
++  }
++
++  auto file = kernel_state()->object_table()->LookupObject<XFile>(file_handle);
++  uint64_t byte_offset = 0;
++  if (!file) {
++    result = X_STATUS_INVALID_HANDLE;
++  } else if (XSUCCEEDED(result) &&
++             (file->is_buffered() || file->device()->name() == "STFS")) {
++    // Gather writes need an unbuffered handle. STFS takes none.
++    result = X_STATUS_INVALID_PARAMETER;
++  } else if (XSUCCEEDED(result)) {
++    result = ValidateRequest(file.get(), static_cast<uint32_t>(apc_routine_ptr),
++                             byte_offset_ptr, true, &byte_offset);
++  }
++
++  if (XSUCCEEDED(result)) {
++    uint32_t segments_address = segment_array.guest_address();
++    uint32_t write_length = length;
++    uint32_t apc_context_address = apc_context.guest_address();
++    const bool pends =
++        CompletesAsync(file.get(), write_length, byte_offset, true);
++    result = SubmitRequest(
++        file, ev, static_cast<uint32_t>(apc_routine_ptr), apc_context_address,
++        io_status_block, io_status_block.guest_address(), pends, 0,
++        [file = file.get(), segments_address, write_length, byte_offset,
++         apc_context_address](uint32_t* bytes_written) {
++          return file->WriteGather(segments_address, write_length, byte_offset,
++                                   bytes_written, apc_context_address, false);
++        });
++  }
++
++  return result;
++}
++DECLARE_XBOXKRNL_EXPORT1(NtWriteFileGather, kFileSystem, kImplemented);
++
+ dword_result_t NtCreateIoCompletion_entry(
+     lpdword_t out_handle, dword_t desired_access,
+     pointer_t<X_OBJECT_ATTRIBUTES> object_attribs,
+diff --git a/src/xenia/kernel/xboxkrnl/xboxkrnl_ob.cc b/src/xenia/kernel/xboxkrnl/xboxkrnl_ob.cc
+index 91caab1b88..b7dfec9998 100644
+--- a/src/xenia/kernel/xboxkrnl/xboxkrnl_ob.cc
++++ b/src/xenia/kernel/xboxkrnl/xboxkrnl_ob.cc
+@@ -17,6 +17,7 @@
+ #include "xenia/base/string.h"
+ #include "xenia/cpu/processor.h"
+ #include "xenia/kernel/kernel_state.h"
++#include "xenia/kernel/xboxkrnl/xboxkrnl_memory.h"
+ #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
+ #include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
+ #include "xenia/kernel/xevent.h"
+@@ -294,6 +295,40 @@ X_STATUS OpenCounted(uint32_t body, uint32_t pointer_bias, bool allow_wrapper,
+   return X_STATUS_SUCCESS;
+ }
+ 
++bool IsGuestCodeAddress(uint32_t address) {
++  return address && !(address & 3) &&
++         kernel_memory()->QueryRangeAccess(address, 4) !=
++             memory::PageAccess::kNoAccess &&
++         kernel_state()->processor()->LookupModule(address);
++}
++
++uint32_t AllocateObject(const X_OBJECT_TYPE* type, uint32_t size,
++                        uint32_t pool_type, PPCContext* context) {
++  const auto* globals = context->TranslateVirtual<const KernelGuestGlobals*>(
++      kernel_state()->GetKernelGuestGlobals());
++
++  if (type->allocate_proc == globals->ExEventObjectType.allocate_proc) {
++    return xeAllocatePoolTypeWithTag(context, size, type->pool_tag, pool_type);
++  }
++
++  if (!IsGuestCodeAddress(type->allocate_proc)) {
++    XELOGE("Object type {:08X}: allocate procedure {:08X} is not guest code",
++           context->HostToGuestVirtual(type), type->allocate_proc.get());
++    return 0;
++  }
++
++  context->r[3] = size;
++  context->r[4] = type->pool_tag;
++  context->r[5] = pool_type;
++
++  if (!context->processor->Execute(context->thread_state,
++                                   type->allocate_proc)) {
++    return 0;
++  }
++
++  return static_cast<uint32_t>(context->r[3]);
++}
++
+ }  // namespace
+ 
+ void xeObSplitName(X_ANSI_STRING input_string,
+@@ -372,13 +407,9 @@ uint32_t xeObCreateObject(X_OBJECT_TYPE* object_factory,
+     /*
+         object has no name provided, just allocate an object with a basic header
+     */
+-    uint64_t allocate_args[] = {
+-        object_size_without_headers + sizeof(X_OBJECT_HEADER),
+-        object_factory->pool_tag, poolarg};
+-    context->processor->Execute(
+-        context->thread_state, object_factory->allocate_proc, allocate_args, 3);
+-
+-    uint32_t allocation = static_cast<uint32_t>(context->r[3]);
++    const uint32_t allocation = AllocateObject(
++        object_factory, object_size_without_headers + sizeof(X_OBJECT_HEADER),
++        poolarg, context);
+ 
+     if (allocation) {
+       X_OBJECT_HEADER* new_object_header =
+@@ -422,16 +453,11 @@ uint32_t xeObCreateObject(X_OBJECT_TYPE* object_factory,
+ 
+   unsigned int aligned_object_size =
+       xe::align<uint32_t>(object_size_without_headers, 4);
+-  {
+-    uint64_t allocate_args[] = {
+-        trailing_path_component.length + aligned_object_size +
+-            sizeof(X_OBJECT_HEADER_NAME_INFO) + sizeof(X_OBJECT_HEADER),
+-        object_factory->pool_tag, poolarg};
+-
+-    context->processor->Execute(
+-        context->thread_state, object_factory->allocate_proc, allocate_args, 3);
+-  }
+-  uint32_t named_object_allocation = static_cast<uint32_t>(context->r[3]);
++  const uint32_t named_object_allocation = AllocateObject(
++      object_factory,
++      trailing_path_component.length + aligned_object_size +
++          sizeof(X_OBJECT_HEADER_NAME_INFO) + sizeof(X_OBJECT_HEADER),
++      poolarg, context);
+   if (!named_object_allocation) {
+     return X_STATUS_INSUFFICIENT_RESOURCES;
+   }
+diff --git a/src/xenia/kernel/xboxkrnl/xboxkrnl_threading.cc b/src/xenia/kernel/xboxkrnl/xboxkrnl_threading.cc
+index b7d707ae5a..5724e7a121 100644
+--- a/src/xenia/kernel/xboxkrnl/xboxkrnl_threading.cc
++++ b/src/xenia/kernel/xboxkrnl/xboxkrnl_threading.cc
+@@ -1482,6 +1482,14 @@ static bool ProcessApcList(PPCContext* ctx, X_KTHREAD* current_thread,
+     // An owned APC can be freed by its owner as soon as the lock drops.
+     uint32_t kernel_routine = apc->kernel_routine;
+     util::XeRemoveEntryList(&apc->list_entry, ctx);
++    if (apc_queue.flink_ptr == ctx->HostToGuestVirtual(&apc->list_entry)) {
++      // Still the first one, so its links are not those of the list and it
++      // would run forever.
++      XELOGE("Dropping the APCs of thread {:08X}: their list is overwritten",
++             ctx->HostToGuestVirtual(current_thread));
++      apc_queue.Initialize(ctx);
++      break;
++    }
+     apc->enqueued = 0;
+ 
+     xeKeKfReleaseSpinLock(ctx, &current_thread->apc_lock, unlocked_irql);
+@@ -1511,6 +1519,11 @@ static bool ProcessApcList(PPCContext* ctx, X_KTHREAD* current_thread,
+                               xe::countof(normal_args));
+     }
+ 
++    // The thread may have been terminated while the routines ran.
++    if (auto* scheduler = ctx->kernel_state->guest_scheduler()) {
++      scheduler->ExitIfTerminated();
++    }
++
+     unlocked_irql = xeKeKfAcquireSpinLock(ctx, &current_thread->apc_lock);
+   }
+ 
+diff --git a/src/xenia/kernel/xfile.cc b/src/xenia/kernel/xfile.cc
+index c8eff4a531..9f48739f5c 100644
+--- a/src/xenia/kernel/xfile.cc
++++ b/src/xenia/kernel/xfile.cc
+@@ -8,6 +8,9 @@
+  */
+ 
+ #include "xenia/kernel/xfile.h"
++
++#include <algorithm>
++
+ #include "xenia/vfs/virtual_file_system.h"
+ 
+ #include <algorithm>
+@@ -507,6 +510,41 @@ X_STATUS XFile::WriteInternal(uint32_t buffer_guest_address,
+   return result;
+ }
+ 
++X_STATUS XFile::WriteGather(uint32_t segments_guest_address, uint32_t length,
++                            uint64_t byte_offset, uint32_t* out_bytes_written,
++                            uint32_t apc_context, bool notify_completion) {
++  X_STATUS result = X_STATUS_SUCCESS;
++  uint32_t written_total = 0;
++  RunSynchronousIo([&]() {
++    // Like ReadScatter's, the segments are FILE_SEGMENT_ELEMENTs that each
++    // point at one 4 KB page.
++    auto segments = memory()->TranslateVirtual<const xe::be<uint32_t>*>(
++        segments_guest_address);
++    constexpr uint32_t kPageSize = 4096;
++    while (written_total < length) {
++      const uint32_t write_length = std::min(length - written_total, kPageSize);
++      const bool at_position =
++          byte_offset == uint64_t(-1) || byte_offset == kEndOfFile;
++      uint32_t bytes_written = 0;
++      result = WriteInternal(
++          *segments++, write_length,
++          at_position ? byte_offset : byte_offset + written_total,
++          &bytes_written, apc_context, false);
++      written_total += bytes_written;
++      if (XFAILED(result) || bytes_written != write_length) {
++        break;
++      }
++    }
++  });
++  if (out_bytes_written) {
++    *out_bytes_written = written_total;
++  }
++  if (notify_completion) {
++    NotifyCompletion(result, written_total, apc_context);
++  }
++  return result;
++}
++
+ X_STATUS XFile::SetLength(size_t length) {
+   X_STATUS result = X_STATUS_SUCCESS;
+   RunSynchronousIo([&]() {
+diff --git a/src/xenia/kernel/xfile.h b/src/xenia/kernel/xfile.h
+index 32cf523f24..411b0be7fc 100644
+--- a/src/xenia/kernel/xfile.h
++++ b/src/xenia/kernel/xfile.h
+@@ -194,6 +194,10 @@ class XFile : public XObject {
+                  uint64_t byte_offset, uint32_t* out_bytes_written,
+                  uint32_t apc_context, bool notify_completion = true);
+ 
++  X_STATUS WriteGather(uint32_t segments_guest_address, uint32_t length,
++                       uint64_t byte_offset, uint32_t* out_bytes_written,
++                       uint32_t apc_context, bool notify_completion = true);
++
+   X_STATUS SetLength(size_t length);
+   // Sets the FILETIMEs that aren't 0.
+   X_STATUS SetTimes(uint64_t create_timestamp, uint64_t access_timestamp,
+diff --git a/src/xenia/kernel/xnotifylistener.cc b/src/xenia/kernel/xnotifylistener.cc
+index c78a84ae2a..d0d529ee92 100644
+--- a/src/xenia/kernel/xnotifylistener.cc
++++ b/src/xenia/kernel/xnotifylistener.cc
+@@ -59,11 +59,18 @@ void XNotifyListener::EnqueueNotification(XNotificationID id, uint32_t data,
+   auto global_lock = global_critical_region_.Acquire();
+   // A repeat replaces the pending one's data, and still signals.
+   notifications_[QueueKey(id)] = {id, data};
++  held_.erase(QueueKey(id));
+   if (signal) {
+     wait_handle_->Set();
+   }
+ }
+ 
++void XNotifyListener::HoldNotification(XNotificationID id, uint32_t data) {
++  auto global_lock = global_critical_region_.Acquire();
++  held_[QueueKey(id)] = {id, data};
++  wait_handle_->Set();
++}
++
+ // The console keeps a queue per area and clears the signal when a read empties
+ // one, even with notifications left in another area.
+ void XNotifyListener::RemoveNotification(Notifications::iterator it) {
+@@ -76,29 +83,32 @@ void XNotifyListener::RemoveNotification(Notifications::iterator it) {
+   }
+ }
+ 
++bool XNotifyListener::ReadNotification(Notifications::iterator it,
++                                       XNotificationID* out_id,
++                                       uint32_t* out_data) {
++  const bool found = it != notifications_.end();
++  if (found) {
++    *out_id = it->second.first;
++    *out_data = it->second.second;
++    RemoveNotification(it);
++  }
++  if (!held_.empty()) {
++    notifications_.merge(held_);
++    wait_handle_->Set();
++  }
++  return found;
++}
++
+ bool XNotifyListener::DequeueNotification(XNotificationID* out_id,
+                                           uint32_t* out_data) {
+   auto global_lock = global_critical_region_.Acquire();
+-  if (notifications_.empty()) {
+-    return false;
+-  }
+-  auto it = notifications_.begin();
+-  *out_id = it->second.first;
+-  *out_data = it->second.second;
+-  RemoveNotification(it);
+-  return true;
++  return ReadNotification(notifications_.begin(), out_id, out_data);
+ }
+ 
+ bool XNotifyListener::DequeueNotification(XNotificationID id,
+                                           uint32_t* out_data) {
+   auto global_lock = global_critical_region_.Acquire();
+-  auto it = notifications_.find(QueueKey(id));
+-  if (it == notifications_.end()) {
+-    return false;
+-  }
+-  *out_data = it->second.second;
+-  RemoveNotification(it);
+-  return true;
++  return ReadNotification(notifications_.find(QueueKey(id)), &id, out_data);
+ }
+ 
+ }  // namespace kernel
+diff --git a/src/xenia/kernel/xnotifylistener.h b/src/xenia/kernel/xnotifylistener.h
+index 2f7bfe1135..ab064597c7 100644
+--- a/src/xenia/kernel/xnotifylistener.h
++++ b/src/xenia/kernel/xnotifylistener.h
+@@ -59,6 +59,9 @@ class XNotifyListener : public XObject {
+   // listener then returns.
+   void EnqueueNotification(XNotificationID id, uint32_t data,
+                            bool signal = true);
++  // Queues |id| with |data| once the next read of the listener is over. A wait
++  // on the listener returns already.
++  void HoldNotification(XNotificationID id, uint32_t data);
+   bool DequeueNotification(XNotificationID* out_id, uint32_t* out_data);
+   bool DequeueNotification(XNotificationID id, uint32_t* out_data);
+ 
+@@ -71,6 +74,8 @@ class XNotifyListener : public XObject {
+   using Notifications =
+       std::map<uint32_t, std::pair<XNotificationID, uint32_t>>;
+ 
++  bool ReadNotification(Notifications::iterator it, XNotificationID* out_id,
++                        uint32_t* out_data);
+   void RemoveNotification(Notifications::iterator it);
+ 
+   std::unique_ptr<xe::threading::Event> wait_handle_;
+@@ -78,6 +83,8 @@ class XNotifyListener : public XObject {
+   // One entry per notification, keyed by its area and number, so the map's
+   // order is the order they're read in.
+   Notifications notifications_;
++  // Moved to |notifications_| by the next read.
++  Notifications held_;
+   uint64_t mask_ = 0;
+   uint32_t is_system_ = 0;
+   uint32_t max_version_ = 0;
+diff --git a/src/xenia/kernel/xthread.cc b/src/xenia/kernel/xthread.cc
+index 576b5f4b8f..70b70026c4 100644
+--- a/src/xenia/kernel/xthread.cc
++++ b/src/xenia/kernel/xthread.cc
+@@ -36,6 +36,10 @@ DEFINE_int64(main_xthread_stack_size_multiplier_hack, 1,
+ namespace xe {
+ namespace kernel {
+ 
++// How long a thread created for another processor waits before it starts, as
++// that processor is interrupted on the console (XThread::Create).
++constexpr auto kCrossCpuStartDelay = std::chrono::microseconds(100);
++
+ const uint32_t XAPC::kSize;
+ const uint32_t XAPC::kDummyKernelRoutine;
+ const uint32_t XAPC::kDummyRundownRoutine;
+@@ -444,9 +448,20 @@ X_STATUS XThread::Create() {
+     fiber_exit_event_ = xe::threading::Event::CreateManualResetEvent(false);
+     xe::threading::Fiber::CreationParameters fiber_params;
+     fiber_params.stack_size = 16_MiB;
+-    fiber_ = xe::threading::Fiber::Create(fiber_params, [this]() {
++    // On the console a thread for another processor starts only once that
++    // processor has been interrupted, by when its creator is back in its own
++    // code. Games rely on it, e.g. 575207D7 stores what the thread reads
++    // first right after the call returns.
++    const XThread* creator = GetCurrentFiberThread();
++    const bool starts_late =
++        creator && creator->active_cpu() != cpu_index &&
++        !(creation_params_.creation_flags & X_CREATE_SUSPENDED);
++    fiber_ = xe::threading::Fiber::Create(fiber_params, [this, starts_late]() {
+       // Terminated before the first dispatch.
+       kernel_state()->guest_scheduler()->ExitIfTerminated();
++      if (starts_late) {
++        xe::threading::Sleep(kCrossCpuStartDelay);
++      }
+       running_ = true;
+       // Never returns: Execute() ends in Exit(), which hands us to the
+       // scheduler and yields to the dispatcher forever.
+@@ -515,15 +530,6 @@ X_STATUS XThread::Create() {
+   // the current CPU in KPCR and KTHREAD.
+   SetActiveCpu(cpu_index);
+ 
+-  if ((creation_params_.creation_flags & X_CREATE_SUSPENDED) == 0) {
+-    // Start the thread now that we're all setup.
+-    if (fiber_) {
+-      kernel_state()->guest_scheduler()->MarkReady(this);
+-    } else {
+-      thread_->Resume();
+-    }
+-  }
+-
+   if (fiber_) {
+     XELOGI(
+         "GuestScheduler: created tid={:08X} '{}' prio={} cpu={} entry={:08X} "
+@@ -534,6 +540,15 @@ X_STATUS XThread::Create() {
+         (creation_params_.creation_flags & X_CREATE_SUSPENDED) ? 1 : 0);
+   }
+ 
++  if ((creation_params_.creation_flags & X_CREATE_SUSPENDED) == 0) {
++    // Start the thread now that we're all setup.
++    if (fiber_) {
++      kernel_state()->guest_scheduler()->MarkReady(this);
++    } else {
++      thread_->Resume();
++    }
++  }
++
+   return X_STATUS_SUCCESS;
+ }
+ 
+@@ -653,6 +668,12 @@ void XThread::RestoreInterruptedUserCr() {
+ }
+ 
+ X_STATUS XThread::Terminate(int exit_code) {
++  // Create() failed before giving it a host thread or fiber. It stays in the
++  // object table, so terminating all threads reaches it, but nothing runs it.
++  if (!thread_ && !fiber_) {
++    return X_STATUS_SUCCESS;
++  }
++
+   // TODO(benvanik): inform the profiler that this thread is exiting.
+ 
+   // Set exit code.
+diff --git a/src/xenia/memory.cc b/src/xenia/memory.cc
+index 48b4188a70..34d1e26b95 100644
+--- a/src/xenia/memory.cc
++++ b/src/xenia/memory.cc
+@@ -2368,23 +2368,20 @@ void BaseHeap::RebuildFreeBlocks() {
+   }
+ }
+ 
+-void BaseHeap::RemoveFreeBlock(uint32_t start_page, uint32_t page_count) {
+-  if (free_blocks_.empty()) {
+-    return;
+-  }
+-
++bool BaseHeap::RemoveFreeBlock(uint32_t start_page, uint32_t page_count) {
+   // Find the free block that contains the allocated range.
+   auto it = free_blocks_.upper_bound(start_page);
+-  if (it != free_blocks_.begin()) {
+-    --it;
++  if (it == free_blocks_.begin()) {
++    return false;
+   }
++  --it;
+ 
+-  // Verify the block actually contains our range.
+   uint32_t block_start = it->first;
+   uint32_t block_count = it->second;
+   uint32_t block_end = block_start + block_count;
+-  assert_true(start_page >= block_start &&
+-              start_page + page_count <= block_end);
++  if (start_page + page_count > block_end) {
++    return false;
++  }
+ 
+   free_blocks_.erase(it);
+ 
+@@ -2398,31 +2395,31 @@ void BaseHeap::RemoveFreeBlock(uint32_t start_page, uint32_t page_count) {
+   if (alloc_end < block_end) {
+     free_blocks_[alloc_end] = block_end - alloc_end;
+   }
++  return true;
+ }
+ 
+ void BaseHeap::InsertFreeBlock(uint32_t start_page, uint32_t page_count) {
+   uint32_t new_start = start_page;
+-  uint32_t new_count = page_count;
+-
+-  // Try to merge with block immediately after.
+-  auto it_after = free_blocks_.find(start_page + page_count);
+-  if (it_after != free_blocks_.end()) {
+-    new_count += it_after->second;
+-    free_blocks_.erase(it_after);
+-  }
++  uint32_t new_end = start_page + page_count;
+ 
+-  // Try to merge with block immediately before.
+-  auto it_at = free_blocks_.lower_bound(start_page);
+-  if (it_at != free_blocks_.begin()) {
+-    auto it_before = std::prev(it_at);
+-    if (it_before->first + it_before->second == start_page) {
++  // Merge with the block before, and with every block that starts inside the
++  // range or right after it. Regions overlap when pages of an existing one are
++  // reserved again, so parts of the range may be free already.
++  auto it = free_blocks_.upper_bound(start_page);
++  if (it != free_blocks_.begin()) {
++    auto it_before = std::prev(it);
++    if (it_before->first + it_before->second >= start_page) {
+       new_start = it_before->first;
+-      new_count += it_before->second;
++      new_end = std::max(new_end, it_before->first + it_before->second);
+       free_blocks_.erase(it_before);
+     }
+   }
++  while (it != free_blocks_.end() && it->first <= new_end) {
++    new_end = std::max(new_end, it->first + it->second);
++    it = free_blocks_.erase(it);
++  }
+ 
+-  free_blocks_[new_start] = new_count;
++  free_blocks_[new_start] = new_end - new_start;
+ }
+ 
+ void BaseHeap::Reset() {
+@@ -2478,7 +2475,6 @@ bool BaseHeap::AllocFixed(uint32_t base_address, uint32_t size,
+   // - If we are reserving, the entire range must not be already reserved.
+   // - If we are committing it's ok for pages within the range to already be
+   //   committed.
+-  const bool is_pure_reserve = allocation_type == kMemoryAllocationReserve;
+   for (uint32_t page_number = start_page_number; page_number <= end_page_number;
+        ++page_number) {
+     uint32_t state = page_table_[page_number].state;
+@@ -2557,16 +2553,10 @@ bool BaseHeap::AllocFixed(uint32_t base_address, uint32_t size,
+   }
+ 
+   // Update free block tracker if any pages transitioned from free.
+-  if (had_free_pages) {
+-    if (is_pure_reserve) {
+-      // Pure reserve: validation confirmed all pages were free, so the range
+-      // is within a single coalesced free block.
+-      RemoveFreeBlock(start_page_number, page_count);
+-    } else {
+-      // Mixed state (commit upgraded to reserve+commit): pages may span
+-      // multiple free blocks, rebuild from page_table_.
+-      RebuildFreeBlocks();
+-    }
++  // A range that was free throughout lies in one coalesced block. A mixed one
++  // may touch several, rebuild from page_table_ then.
++  if (had_free_pages && !RemoveFreeBlock(start_page_number, page_count)) {
++    RebuildFreeBlocks();
+   }
+ 
+   return true;
+@@ -2715,7 +2705,9 @@ bool BaseHeap::AllocRange(uint32_t low_address, uint32_t high_address,
+   }
+ 
+   // Update free block tracker.
+-  RemoveFreeBlock(start_page_number, page_count);
++  if (!RemoveFreeBlock(start_page_number, page_count)) {
++    assert_always();
++  }
+ 
+   // Allocate from host.
+   if (allocation_type == kMemoryAllocationReserve) {
+@@ -2916,10 +2908,12 @@ void BaseHeap::ReleasePages(uint32_t start_page_number, uint32_t page_count) {
+   for (uint32_t page_number = start_page_number;
+        page_number < start_page_number + page_count; ++page_number) {
+     auto& page_entry = page_table_[page_number];
++    if (page_entry.state) {
++      unreserved_page_count_++;
++    }
+     const uint32_t initialized = page_entry.initialized;
+     page_entry.qword = 0;
+     page_entry.initialized = initialized;
+-    unreserved_page_count_++;
+   }
+ 
+   // Insert freed block into tracker with coalescing.
+diff --git a/src/xenia/memory.h b/src/xenia/memory.h
+index acb2c18173..6c75d6107d 100644
+--- a/src/xenia/memory.h
++++ b/src/xenia/memory.h
+@@ -308,8 +308,9 @@ class BaseHeap {
+   // Frees the page range in page_table_ and the free block tracker.
+   void ReleasePages(uint32_t start_page_number, uint32_t page_count);
+ 
+-  // Removes (or splits) the free block covering the given page range.
+-  void RemoveFreeBlock(uint32_t start_page, uint32_t page_count);
++  // Removes (or splits) the free block covering the given page range. False if
++  // no single block covers it.
++  bool RemoveFreeBlock(uint32_t start_page, uint32_t page_count);
+ 
+   // Inserts a free block and coalesces with adjacent free blocks.
+   void InsertFreeBlock(uint32_t start_page, uint32_t page_count);
+diff --git a/src/xenia/vfs/devices/host_path_device.cc b/src/xenia/vfs/devices/host_path_device.cc
+index 1d0336fe09..1a936461d6 100644
+--- a/src/xenia/vfs/devices/host_path_device.cc
++++ b/src/xenia/vfs/devices/host_path_device.cc
+@@ -164,6 +164,10 @@ uint32_t HostPathDevice::total_allocation_units() const {
+ }
+ 
+ uint32_t HostPathDevice::available_allocation_units() const {
++  // Read-only media has no free space, as discs and read-only packages report.
++  if (read_only_) {
++    return 0;
++  }
+   return BytesToUnits(QueryHostSpace(host_path_).available, *this);
+ }
+ 
+diff --git a/src/xenia/vfs/entry.cc b/src/xenia/vfs/entry.cc
+index f70cb61978..b6fd61c1cc 100644
+--- a/src/xenia/vfs/entry.cc
++++ b/src/xenia/vfs/entry.cc
+@@ -189,25 +189,30 @@ X_STATUS Entry::Rename(Entry* new_parent, std::string_view name,
+     }
+   }
+ 
+-  if (!RenameEntryInternal(new_parent, name)) {
++  // A replaced file keeps its name. It may differ in case, and a drive that
++  // tells cases apart would keep both files.
++  const std::string new_name(existing ? existing->name() : name);
++  if (!RenameEntryInternal(new_parent, new_name)) {
+     return X_STATUS_ACCESS_DENIED;
+   }
+ 
+-  if (existing) {
+-    std::erase_if(new_parent->children_, [existing](const auto& child) {
+-      return child.get() == existing;
+-    });
+-  }
+-  if (new_parent != parent_) {
++  if (existing || new_parent != parent_) {
+     auto it = std::ranges::find(parent_->children_, this,
+                                 &std::unique_ptr<Entry>::get);
+-    new_parent->children_.push_back(std::move(*it));
++    std::unique_ptr<Entry> self = std::move(*it);
+     parent_->children_.erase(it);
++    if (existing) {
++      // In its place: of two names that differ in case, the first is found.
++      *std::ranges::find(new_parent->children_, existing,
++                         &std::unique_ptr<Entry>::get) = std::move(self);
++    } else {
++      new_parent->children_.push_back(std::move(self));
++    }
+     parent_ = new_parent;
+   }
+-  path_ = xe::utf8::join_guest_paths(new_parent->path(), name);
++  path_ = xe::utf8::join_guest_paths(new_parent->path(), new_name);
+   absolute_path_ = xe::utf8::join_guest_paths(device_->mount_path(), path_);
+-  name_ = name;
++  name_ = new_name;
+   return X_STATUS_SUCCESS;
+ }
+ 

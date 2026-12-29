@@ -5,6 +5,8 @@ https://github.com/geoffwoollams/xenia-pogue
 Geoff Woollams's own work in xenia-pogue (src/, tests/, scripts/, docker/, icons/, .github/ and the changes in patches/) is
 licensed under the GNU General Public License, version 3 or (at your option)
 any later version (COPYING).
+patches/00-other-xenias.patch is not among it: it has changes from XeniOS and Xenia Canary, under the licence of Xenia
+(LICENSE).
 
 xenia-pogue is made from Xenia and xenia-edge, which stay under their own licence, BSD 3-Clause (LICENSE), as do the
 lines of theirs that the patches show. The built program has both in it, so as a whole it is under the GNU General

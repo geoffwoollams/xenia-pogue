@@ -126,10 +126,10 @@ index ecfe44284e..881e7c03f3 100644
    // and scaling.
    static uint64_t QueryGuestTickCount();
 diff --git a/src/xenia/gpu/command_processor.cc b/src/xenia/gpu/command_processor.cc
-index b737ec1fb1..e3bfa1f8aa 100644
+index f317d57a0b..d92d9be8d8 100644
 --- a/src/xenia/gpu/command_processor.cc
 +++ b/src/xenia/gpu/command_processor.cc
-@@ -577,7 +577,8 @@ void CommandProcessor::WorkerThreadMain() {
+@@ -580,7 +580,8 @@ void CommandProcessor::WorkerThreadMain() {
        do {
          // If we spin around too much, revert to a "low-power" state.
          if (loop_count > 500) {
@@ -155,7 +155,7 @@ index 321c58f1bc..7990dbbf4a 100644
                // Read guest_display_refresh_cap cvar each frame to allow
                // runtime changes
 diff --git a/src/xenia/gpu/pm4_command_processor_implement.h b/src/xenia/gpu/pm4_command_processor_implement.h
-index 993114a4ce..b189cdcd6d 100644
+index 4a5f89455a..5ba6a5cdd4 100644
 --- a/src/xenia/gpu/pm4_command_processor_implement.h
 +++ b/src/xenia/gpu/pm4_command_processor_implement.h
 @@ -1024,6 +1024,10 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
@@ -208,7 +208,7 @@ index 7a9185cf46..136a01fd7a 100644
    // Per-CPU dispatch state, each driven by its own host thread. Ready and
    // blocked fibers are intrusive FIFOs linked through
 diff --git a/src/xenia/kernel/kernel_state.cc b/src/xenia/kernel/kernel_state.cc
-index e804ac8a50..abeb0a5bf8 100644
+index 6b89f9d68a..d4ef0dba91 100644
 --- a/src/xenia/kernel/kernel_state.cc
 +++ b/src/xenia/kernel/kernel_state.cc
 @@ -40,6 +40,7 @@
@@ -219,15 +219,15 @@ index e804ac8a50..abeb0a5bf8 100644
  
  #include "third_party/mbedtls/include/mbedtls/sha1.h"
  
-@@ -94,6 +95,7 @@ KernelState::KernelState(Emulator* emulator)
- }
+@@ -95,6 +96,7 @@ KernelState::KernelState(Emulator* emulator)
  
  KernelState::~KernelState() {
+   CancelDelayed();
 +  Clock::SetGuestPauseListener(nullptr);
    // Before anything a timer callback touches goes away.
    XTimer::CancelAll();
  
-@@ -270,6 +272,15 @@ const std::unique_ptr<xam::SpaInfo> KernelState::module_xdbf(
+@@ -271,6 +273,15 @@ const std::unique_ptr<xam::SpaInfo> KernelState::module_xdbf(
    if (XSUCCEEDED(exec_module->GetSection(
            fmt::format("{:08X}", exec_module->title_id()).c_str(),
            &resource_data, &resource_size))) {
@@ -243,7 +243,7 @@ index e804ac8a50..abeb0a5bf8 100644
      return std::make_unique<xam::SpaInfo>(std::span<uint8_t>(
          memory()->TranslateVirtual(resource_data), resource_size));
    }
-@@ -1001,8 +1012,10 @@ X_RESULT KernelState::ApplyTitleUpdate(
+@@ -1002,8 +1013,10 @@ X_RESULT KernelState::ApplyTitleUpdate(
      }
      emulator_->display_window()->app_context().CallInUIThread([&]() {
        new xe::ui::HostNotificationWindow(
@@ -256,7 +256,7 @@ index e804ac8a50..abeb0a5bf8 100644
      });
      return X_STATUS_SUCCESS;
    }
-@@ -1577,8 +1590,6 @@ uint32_t KernelState::CreateKeTimestampBundle() {
+@@ -1620,8 +1633,6 @@ uint32_t KernelState::CreateKeTimestampBundle() {
    // Check again under lock - should have been initialized during boot
    if (ke_timestamp_bundle_ptr_) {
      // Already initialized during InitializeKernelGuestGlobals
@@ -265,7 +265,7 @@ index e804ac8a50..abeb0a5bf8 100644
      return ke_timestamp_bundle_ptr_;
    }
  
-@@ -2106,10 +2117,16 @@ void KernelState::InitializeKernelGuestGlobals() {
+@@ -2149,10 +2160,16 @@ void KernelState::InitializeKernelGuestGlobals() {
  
    ke_timestamp_bundle_ptr_ = pKeTimeStampBundle;
  

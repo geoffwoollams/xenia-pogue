@@ -51,13 +51,15 @@ each, and choose System Link in its menu. A firewall has to let UDP ports 36020 
 ## Thanks
 
 To the developers of [Xenia](https://github.com/xenia-project/xenia), and to [has207](https://github.com/has207) and everyone who makes
-[xenia-edge](https://github.com/has207/xenia-edge). To the authors of the [game patches](https://github.com/xenia-canary/game-patches), of
-[SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB), of FFmpeg, SDL and the other libraries.
+[xenia-edge](https://github.com/has207/xenia-edge). To the makers of [XeniOS](https://github.com/xenios-jp/XeniOS) and
+[Xenia Canary](https://github.com/xenia-canary/xenia-canary), where some of the repairs come from. To the authors of the
+[game patches](https://github.com/xenia-canary/game-patches), of [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB),
+of FFmpeg, SDL and the other libraries.
 
 ## Licences
 
 xenia-pogue's own work is under the GPL 3.0 or later ([COPYING](COPYING)), and so is the program as a whole. Xenia and
-xenia-edge, which it is made from, stay under BSD 3-Clause ([LICENSE](LICENSE)).
+xenia-edge, which it is made from, and the repairs from XeniOS and Xenia Canary stay under BSD 3-Clause ([LICENSE](LICENSE)).
 
 One term is added under section 7(b) of the GPL 3: the attribution **"Based on xenia-pogue by Geoff Woollams,
 https://github.com/geoffwoollams/xenia-pogue"** must be kept in every copy, modified version and work based on it. [NOTICE](NOTICE)

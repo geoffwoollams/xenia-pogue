@@ -1,5 +1,5 @@
 diff --git a/src/xenia/gpu/command_processor.h b/src/xenia/gpu/command_processor.h
-index 3fa84fa810..4117133010 100644
+index 124c0538e9..df011633d3 100644
 --- a/src/xenia/gpu/command_processor.h
 +++ b/src/xenia/gpu/command_processor.h
 @@ -201,6 +201,10 @@ class CommandProcessor {
@@ -27,7 +27,7 @@ index a677de1cba..ff5f01dd80 100644
  
    void PollCompletedSubmission() override;
 diff --git a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
-index 8dd7e05763..809bd384db 100644
+index 5ba6795c57..ac9cd2f46d 100644
 --- a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
 +++ b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
 @@ -14,6 +14,9 @@
@@ -56,7 +56,7 @@ index 8dd7e05763..809bd384db 100644
    if (vk_pipeline_cache_ != VK_NULL_HANDLE) {
      dfn.vkDestroyPipelineCache(device, vk_pipeline_cache_, nullptr);
      vk_pipeline_cache_ = VK_NULL_HANDLE;
-@@ -2706,6 +2718,11 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
+@@ -2714,6 +2726,11 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
    VkPipeline pipeline;
    VkResult result = dfn.vkCreateGraphicsPipelines(
        device, vk_pipeline_cache_, 1, &pipeline_create_info, nullptr, &pipeline);
@@ -68,7 +68,7 @@ index 8dd7e05763..809bd384db 100644
    if (result == VK_SUCCESS && profile) {
      // Driver SPIR-V->ISA compile + link time.
      XELOGI(
-@@ -2867,6 +2884,52 @@ void VulkanPipelineCache::ProcessDeferredDestructions() {
+@@ -2875,6 +2892,52 @@ void VulkanPipelineCache::ProcessDeferredDestructions() {
    }
  }
  
@@ -121,7 +121,7 @@ index 8dd7e05763..809bd384db 100644
  void VulkanPipelineCache::InitializeShaderStorage(
      const std::filesystem::path& cache_root, uint32_t title_id, bool blocking,
      std::function<void()> completion_callback) {
-@@ -2910,9 +2973,11 @@ void VulkanPipelineCache::InitializeShaderStorage(
+@@ -2918,9 +2981,11 @@ void VulkanPipelineCache::InitializeShaderStorage(
      std::error_code ec;
      std::filesystem::create_directories(shader_storage_local_root, ec);
    }
@@ -133,7 +133,7 @@ index 8dd7e05763..809bd384db 100644
  
    const ui::vulkan::VulkanDevice* const vulkan_device =
        command_processor_.GetVulkanDevice();
-@@ -2920,20 +2985,18 @@ void VulkanPipelineCache::InitializeShaderStorage(
+@@ -2928,20 +2993,18 @@ void VulkanPipelineCache::InitializeShaderStorage(
    const VkDevice device = vulkan_device->device();
  
    // Try to load existing VkPipelineCache data.
@@ -164,7 +164,7 @@ index 8dd7e05763..809bd384db 100644
    }
  
    // Recreate the VkPipelineCache with the loaded data.
-@@ -2958,6 +3021,10 @@ void VulkanPipelineCache::InitializeShaderStorage(
+@@ -2966,6 +3029,10 @@ void VulkanPipelineCache::InitializeShaderStorage(
      dfn.vkCreatePipelineCache(device, &pipeline_cache_create_info, nullptr,
                                &vk_pipeline_cache_);
    }
@@ -175,7 +175,7 @@ index 8dd7e05763..809bd384db 100644
  
    // Draws may be waiting for the pipelines, but not for the copies.
    std::stable_partition(
-@@ -3134,32 +3201,80 @@ const char* VulkanPipelineCache::QueueStoredPipeline(
+@@ -3141,32 +3208,80 @@ const char* VulkanPipelineCache::QueueStoredPipeline(
    return nullptr;
  }
  
@@ -280,7 +280,7 @@ index 8dd7e05763..809bd384db 100644
    // Shut down the storage writer (closes files, stops write thread).
    storage_writer_.ShutdownShaderStorage();
 diff --git a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h
-index 5f6a8950c1..e3da6ddaff 100644
+index f11ea8e1f0..58fc70d850 100644
 --- a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h
 +++ b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h
 @@ -18,10 +18,12 @@
@@ -306,7 +306,7 @@ index 5f6a8950c1..e3da6ddaff 100644
  
    void EndSubmission();
    size_t pipeline_count() const { return pipelines_.size(); }
-@@ -724,8 +729,21 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
+@@ -727,8 +732,21 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
    // index).
    ShaderStorageWriter<PipelineStoredDescription> storage_writer_;
  

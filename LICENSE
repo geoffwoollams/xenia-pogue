@@ -1,5 +1,7 @@
 xenia-pogue is made from Xenia and xenia-edge (https://github.com/has207/xenia-edge), which are under the licence below.
-xenia-pogue's own work, in src/, patches/ and the rest of this repository, is under the GNU General Public License 3 or
+So are the changes in patches/00-other-xenias.patch, from XeniOS (https://github.com/xenios-jp/XeniOS) and Xenia Canary
+(https://github.com/xenia-canary/xenia-canary).
+xenia-pogue's own work, in src/, the other files of patches/ and the rest of this repository, is under the GNU General Public License 3 or
 later, with an attribution that must be kept: see COPYING and NOTICE.
 
 Copyright (c) 2015, Ben Vanik.

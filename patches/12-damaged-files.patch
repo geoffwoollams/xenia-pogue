@@ -607,8 +607,20 @@ index 0365fd1234..5ed74028a3 100644
  template <typename T>
  inline bool GetXexOptHeader(const xex2_header* header, xex2_header_keys key,
                              T* out_ptr) {
+diff --git a/src/xenia/kernel/xam/achievement_backends/gpd_achievement_backend.cc b/src/xenia/kernel/xam/achievement_backends/gpd_achievement_backend.cc
+index fb7253d024..01b67ef9af 100644
+--- a/src/xenia/kernel/xam/achievement_backends/gpd_achievement_backend.cc
++++ b/src/xenia/kernel/xam/achievement_backends/gpd_achievement_backend.cc
+@@ -38,6 +38,7 @@ const std::optional<Achievement> GpdAchievementBackend::GetAchievementInfo(
+     return std::nullopt;
+   }
+ 
++  const auto gpd_lock = UserProfile::LockGpds();
+   auto entry = user->games_gpd_.find(title_id);
+   if (entry == user->games_gpd_.cend()) {
+     return std::nullopt;
 diff --git a/src/xenia/kernel/xam/user_profile.cc b/src/xenia/kernel/xam/user_profile.cc
-index a6f895858a..4114bc3b86 100644
+index a6f895858a..d0928abee7 100644
 --- a/src/xenia/kernel/xam/user_profile.cc
 +++ b/src/xenia/kernel/xam/user_profile.cc
 @@ -10,13 +10,19 @@
@@ -631,10 +643,11 @@ index a6f895858a..4114bc3b86 100644
  
  namespace xe {
  namespace kernel {
-@@ -67,23 +73,63 @@ const GpdInfo* UserProfile::GetGpd(const uint32_t title_id) const {
+@@ -67,23 +73,64 @@ const GpdInfo* UserProfile::GetGpd(const uint32_t title_id) const {
  }
  
  void UserProfile::LoadProfileGpds() {
++  const auto gpd_lock = LockGpds();
 +  std::set<uint32_t> titles;
    // First load dashboard GPD because it stores all opened games
    dashboard_gpd_ = LoadGpd(kDashboardID);
@@ -702,7 +715,7 @@ index a6f895858a..4114bc3b86 100644
    }
  }
  
-@@ -237,6 +283,8 @@ std::vector<uint8_t> UserProfile::LoadGpd(const uint32_t title_id) {
+@@ -237,6 +284,8 @@ std::vector<uint8_t> UserProfile::LoadGpd(const uint32_t title_id) {
      return {};
    }
  
@@ -711,7 +724,7 @@ index a6f895858a..4114bc3b86 100644
    vfs::File* file;
    auto result = entry->Open(vfs::FileAccess::kFileReadData, &file);
    if (result != X_STATUS_SUCCESS) {
-@@ -254,6 +302,7 @@ std::vector<uint8_t> UserProfile::LoadGpd(const uint32_t title_id) {
+@@ -254,6 +303,7 @@ std::vector<uint8_t> UserProfile::LoadGpd(const uint32_t title_id) {
          "User {} (XUID: {:016X}) cannot read profile GPD! Status: {:08X} read: "
          "{}/{} bytes",
          name(), xuid(), result, read_size, entry->size());
@@ -719,41 +732,315 @@ index a6f895858a..4114bc3b86 100644
      return {};
    }
  
-@@ -275,6 +324,18 @@ bool UserProfile::WriteGpd(const uint32_t title_id) {
+@@ -262,35 +312,60 @@ std::vector<uint8_t> UserProfile::LoadGpd(const uint32_t title_id) {
+ }
+ 
+ bool UserProfile::WriteGpd(const uint32_t title_id) {
+-  const GpdInfo* gpd = GetGpd(title_id);
+-  if (!gpd) {
+-    return false;
++  std::vector<uint8_t> data;
++  uint64_t save;
++  {
++    const auto gpd_lock = LockGpds();
++    const GpdInfo* gpd = GetGpd(title_id);
++    if (!gpd) {
++      return false;
++    }
++    data = gpd->Serialize();
++    save = ++last_save_;
+   }
+ 
+-  std::vector<uint8_t> data = gpd->Serialize();
+-
+-  vfs::File* file = nullptr;
+-  vfs::FileAction action;
+-
    const std::string mounted_path =
        fmt::format("User_{:016X}:\\{:08X}.gpd", xuid_, title_id);
  
-+  // The one there is stays until the new one is complete.
-+  vfs::Entry* const entry =
-+      kernel_state()->file_system()->ResolvePath(mounted_path);
-+  if (auto* const host_entry = dynamic_cast<vfs::HostPathEntry*>(entry)) {
+-  const X_STATUS result = kernel_state()->file_system()->OpenFile(
+-      nullptr, mounted_path, vfs::FileDisposition::kOverwriteIf,
+-      vfs::FileAccess::kGenericWrite, false, true, &file, &action);
+-
+-  if (result != X_STATUS_SUCCESS) {
++  auto file_system = kernel_state()->file_system();
++  vfs::Entry* entry = file_system->ResolvePath(mounted_path);
++  if (!entry) {
++    // An empty one, for the name.
++    vfs::File* file = nullptr;
++    vfs::FileAction action;
++    if (file_system->OpenFile(nullptr, mounted_path,
++                              vfs::FileDisposition::kOpenIf,
++                              vfs::FileAccess::kGenericWrite, false, true,
++                              &file, &action) != X_STATUS_SUCCESS) {
++      return false;
++    }
++    entry = file->entry();
++    file->Destroy();
++  }
++  auto* const host_entry = dynamic_cast<vfs::HostPathEntry*>(entry);
++  if (!host_entry) {
+     return false;
+   }
+ 
+-  size_t written_bytes = 0;
+-  file->WriteSync(std::span<uint8_t>(data.data(), data.size()), 0,
+-                  &written_bytes);
+-  file->Destroy();
++  {
++    std::lock_guard write_lock(write_mutex_);
++    uint64_t& written_save = written_saves_[title_id];
++    if (written_save > save) {
++      return true;
++    }
++    // The one there is stays until the new one is complete.
 +    if (!xe::filesystem::ReplaceFile(host_entry->host_path(), {}, data)) {
 +      XELOGE("User {:016X}: {:08X}.gpd could not be written", xuid_, title_id);
 +      return false;
 +    }
-+    host_entry->update();
-+    return true;
++    written_save = save;
 +  }
-+
-   const X_STATUS result = kernel_state()->file_system()->OpenFile(
-       nullptr, mounted_path, vfs::FileDisposition::kOverwriteIf,
-       vfs::FileAccess::kGenericWrite, false, true, &file, &action);
-@@ -284,9 +345,13 @@ bool UserProfile::WriteGpd(const uint32_t title_id) {
-   }
- 
-   size_t written_bytes = 0;
--  file->WriteSync(std::span<uint8_t>(data.data(), data.size()), 0,
--                  &written_bytes);
-+  const X_STATUS written = file->WriteSync(
-+      std::span<uint8_t>(data.data(), data.size()), 0, &written_bytes);
-   file->Destroy();
-+  if (written != X_STATUS_SUCCESS || written_bytes != data.size()) {
-+    XELOGE("User {:016X}: {:08X}.gpd could not be written", xuid_, title_id);
-+    return false;
-+  }
++  host_entry->update();
    return true;
  }
  
+ bool UserProfile::RemoveGpd(const uint32_t title_id) {
++  const auto gpd_lock = LockGpds();
+   auto it = games_gpd_.find(title_id);
+   if (it == games_gpd_.end()) {
+     return false;
+diff --git a/src/xenia/kernel/xam/user_tracker.cc b/src/xenia/kernel/xam/user_tracker.cc
+index fe10b8eece..b340af2d9e 100644
+--- a/src/xenia/kernel/xam/user_tracker.cc
++++ b/src/xenia/kernel/xam/user_tracker.cc
+@@ -75,6 +75,7 @@ bool UserTracker::UnlockAchievement(uint64_t xuid, uint32_t achievement_id) {
+     return false;
+   }
+ 
++  auto gpd_lock = UserProfile::LockGpds();
+   // Update data in profile gpd.
+   auto title_info = user->dashboard_gpd_.GetTitleInfo(spa_data_->title_id());
+   if (!title_info) {
+@@ -119,6 +120,7 @@ bool UserTracker::UnlockAchievement(uint64_t xuid, uint32_t achievement_id) {
+       xuid, spa_data_->title_id(),
+       UserSettingId::XPROFILE_GAMERCARD_TITLE_ACHIEVEMENTS_EARNED, 1);
+ 
++  gpd_lock.unlock();
+   FlushUserData(xuid);
+   return true;
+ }
+@@ -147,6 +149,7 @@ void UserTracker::AddTitleToPlayedList() {
+ }
+ 
+ void UserTracker::AddTitleToPlayedList(uint64_t xuid) {
++  const auto gpd_lock = UserProfile::LockGpds();
+   auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
+   if (!user) {
+     return;
+@@ -173,6 +176,10 @@ void UserTracker::AddTitleToPlayedList(uint64_t xuid) {
+     user->dashboard_gpd_.AddNewTitle(spa_data_);
+     UpdateSettingValue(xuid, kDashboardID,
+                        UserSettingId::XPROFILE_GAMERCARD_TITLES_PLAYED, 1);
++    // What was earned before the list of titles was lost.
++    if (user->games_gpd_.at(title_id).GetUnlockedAchievementCount()) {
++      RefreshTitleSummary(xuid, title_id);
++    }
+     title_info = user->dashboard_gpd_.GetTitleInfo(title_id);
+   }
+   // Normally we only need to update last booted time. Everything else is filled
+@@ -183,6 +190,7 @@ void UserTracker::AddTitleToPlayedList(uint64_t xuid) {
+ }
+ 
+ void UserTracker::RemoveTitleFromPlayedList(uint64_t xuid, uint32_t title_id) {
++  const auto gpd_lock = UserProfile::LockGpds();
+   auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
+   if (!user) {
+     return;
+@@ -228,6 +236,7 @@ bool UserTracker::IsUserTracked(uint64_t xuid) const {
+ 
+ std::optional<TitleInfo> UserTracker::GetUserTitleInfo(
+     uint64_t xuid, uint32_t title_id) const {
++  const auto gpd_lock = UserProfile::LockGpds();
+   if (!IsUserTracked(xuid)) {
+     XELOGW("{}: User is not on tracking list!", __func__);
+     return std::nullopt;
+@@ -266,6 +275,7 @@ std::optional<TitleInfo> UserTracker::GetUserTitleInfo(
+ }
+ 
+ std::vector<TitleInfo> UserTracker::GetPlayedTitles(uint64_t xuid) const {
++  const auto gpd_lock = UserProfile::LockGpds();
+   auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
+   if (!user) {
+     return {};
+@@ -348,6 +358,7 @@ void UserTracker::UpdateMissingAchievemntsIcons() {
+ }
+ 
+ void UserTracker::UpdateSpaInfo(SpaInfo* spa_info) {
++  const auto gpd_lock = UserProfile::LockGpds();
+   spa_data_ = spa_info;
+ 
+   if (!spa_data_) {
+@@ -430,6 +441,7 @@ void UserTracker::UpdateProfileGpd() {
+ 
+ std::vector<Achievement> UserTracker::GetUserTitleAchievements(
+     uint64_t xuid, uint32_t title_id) const {
++  const auto gpd_lock = UserProfile::LockGpds();
+   auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
+   if (!user) {
+     return {};
+@@ -459,6 +471,7 @@ std::vector<Achievement> UserTracker::GetUserTitleAchievements(
+ 
+ std::span<const uint8_t> UserTracker::GetAchievementIcon(
+     uint64_t xuid, uint32_t title_id, uint32_t achievement_id) const {
++  const auto gpd_lock = UserProfile::LockGpds();
+   auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
+   if (!user) {
+     return {};
+@@ -478,6 +491,10 @@ std::span<const uint8_t> UserTracker::GetAchievementIcon(
+ }
+ 
+ void UserTracker::AddProperty(const uint64_t xuid, const Property* property) {
++  if (!spa_data_) {
++    return;
++  }
++
+   auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
+   if (!user) {
+     return;
+@@ -568,6 +585,7 @@ const Property* UserTracker::GetProperty(const uint64_t xuid,
+ 
+ std::optional<UserSetting> UserTracker::GetGpdSetting(
+     UserProfile* user, uint32_t title_id, uint32_t setting_id) const {
++  const auto gpd_lock = UserProfile::LockGpds();
+   auto game_gpd = user->games_gpd_.find(title_id);
+   if (game_gpd != user->games_gpd_.cend()) {
+     auto setting = game_gpd->second.GetSetting(setting_id);
+@@ -642,7 +660,7 @@ std::pair<uint32_t, uint32_t> UserTracker::GetUserSubscriptionData(
+ }
+ 
+ void UserTracker::UpdateContext(uint64_t xuid, uint32_t id, uint32_t value) {
+-  if (!IsUserTracked(xuid)) {
++  if (!spa_data_ || !IsUserTracked(xuid)) {
+     return;
+   }
+ 
+@@ -678,7 +696,7 @@ void UserTracker::UpdateContext(uint64_t xuid, uint32_t id, uint32_t value) {
+ 
+ std::optional<uint32_t> UserTracker::GetUserContext(uint64_t xuid,
+                                                     uint32_t id) const {
+-  if (!IsUserTracked(xuid)) {
++  if (!spa_data_ || !IsUserTracked(xuid)) {
+     return std::nullopt;
+   }
+ 
+@@ -758,6 +776,7 @@ std::vector<AttributeKey> UserTracker::GetUserPropertyIds(uint64_t xuid) const {
+ void UserTracker::UpdateSettingValue(uint64_t xuid, uint32_t title_id,
+                                      UserSettingId setting_id,
+                                      int32_t difference) {
++  const auto gpd_lock = UserProfile::LockGpds();
+   if (!IsUserTracked(xuid)) {
+     return;
+   }
+@@ -802,12 +821,14 @@ void UserTracker::UpsertSetting(uint64_t xuid, uint32_t title_id,
+     title_id = spa_data_ ? spa_data_->title_id() : kernel_state()->title_id();
+   }
+ 
++  auto gpd_lock = UserProfile::LockGpds();
+   GpdInfo* info = user->GetGpd(title_id);
+   if (!info) {
+     return;
+   }
+ 
+   info->UpsertSetting(setting);
++  gpd_lock.unlock();
+   FlushUserData(xuid);
+ }
+ 
+@@ -854,6 +875,7 @@ bool UserTracker::UpdateUserIcon(uint64_t xuid,
+ std::span<const uint8_t> UserTracker::GetIcon(uint64_t xuid, uint32_t title_id,
+                                               XTileType tile_type,
+                                               uint64_t tile_id) const {
++  const auto gpd_lock = UserProfile::LockGpds();
+   auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
+   if (!user) {
+     return {};
+@@ -903,6 +925,7 @@ std::span<const uint8_t> UserTracker::GetIcon(uint64_t xuid, uint32_t title_id,
+ }
+ 
+ void UserTracker::RefreshTitleSummary(uint64_t xuid, uint32_t title_id) {
++  const auto gpd_lock = UserProfile::LockGpds();
+   auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
+   if (!user) {
+     return;
+diff --git a/src/xenia/kernel/xam/xam_state.cc b/src/xenia/kernel/xam/xam_state.cc
+index 2922915db5..878ffbe4ba 100644
+--- a/src/xenia/kernel/xam/xam_state.cc
++++ b/src/xenia/kernel/xam/xam_state.cc
+@@ -161,18 +161,21 @@ void XamState::LoadSpaInfo(const SpaInfo* info) {
+   if (!info) {
+     return;
+   }
++  // Also one save for all that a title's start changes.
++  const auto gpd_lock = UserProfile::LockGpds();
+   // Check if we have loaded SpaInfo already. If yes then check currently loaded
+   // version.
+-  if (spa_info_) {
++  if (!spa_infos_.empty()) {
+     // Trying to load spa with lower version, for whatever reason.
+-    if (*info <= *spa_info_) {
++    if (*info <= *spa_infos_.back()) {
+       return;
+     }
+   }
+ 
+-  spa_info_ = std::make_unique<SpaInfo>(*info);
+-  spa_info_->Load();
+-  user_tracker_->UpdateSpaInfo(spa_info_.get());
++  spa_infos_.push_back(std::make_unique<SpaInfo>(*info));
++  spa_infos_.back()->Load();
++  spa_info_ = spa_infos_.back().get();
++  user_tracker_->UpdateSpaInfo(spa_info_);
+ }
+ 
+ void XamState::SetContentRegisterCallback(uint32_t callback) {
+diff --git a/src/xenia/kernel/xam/xam_state.h b/src/xenia/kernel/xam/xam_state.h
+index 727ca8cfce..b9a72786a3 100644
+--- a/src/xenia/kernel/xam/xam_state.h
++++ b/src/xenia/kernel/xam/xam_state.h
+@@ -11,9 +11,11 @@
+ #define XENIA_KERNEL_XAM_XAM_STATE_H_
+ 
+ #include <array>
++#include <atomic>
+ #include <memory>
+ #include <mutex>
+ #include <optional>
++#include <vector>
+ 
+ #include "xenia/kernel/xam/achievement_manager.h"
+ #include "xenia/kernel/xam/app_manager.h"
+@@ -51,7 +53,7 @@ class XamState {
+ 
+   UserTracker* user_tracker() const { return user_tracker_.get(); }
+   DashMouse* dash_mouse() const { return dash_mouse_.get(); }
+-  SpaInfo* spa_info() const { return spa_info_.get(); }
++  SpaInfo* spa_info() const { return spa_info_; }
+ 
+   UserProfile* GetUserProfile(uint32_t user_index) const;
+   UserProfile* GetUserProfile(uint64_t xuid) const;
+@@ -112,7 +114,10 @@ class XamState {
+   std::unique_ptr<ProfileManager> profile_manager_;
+   std::unique_ptr<DashMouse> dash_mouse_;
+ 
+-  std::unique_ptr<SpaInfo> spa_info_;
++  // Every version of the title's data that was loaded. The older ones stay, as
++  // threads can still be using what they got from them.
++  std::vector<std::unique_ptr<SpaInfo>> spa_infos_;
++  std::atomic<SpaInfo*> spa_info_ = nullptr;
+ 
+   // Custom XAM stuff
+   std::array<uint32_t, 0x12> language_fallback_address_{};
 diff --git a/src/xenia/kernel/xam/xdbf/gpd_info.cc b/src/xenia/kernel/xam/xdbf/gpd_info.cc
 index dfe8565680..07124c3182 100644
 --- a/src/xenia/kernel/xam/xdbf/gpd_info.cc

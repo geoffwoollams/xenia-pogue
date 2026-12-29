@@ -1,5 +1,5 @@
 diff --git a/src/xenia/kernel/xam/user_profile.h b/src/xenia/kernel/xam/user_profile.h
-index 2fc14aa063..55943c44ca 100644
+index 2fc14aa063..fed7152d3e 100644
 --- a/src/xenia/kernel/xam/user_profile.h
 +++ b/src/xenia/kernel/xam/user_profile.h
 @@ -10,6 +10,7 @@
@@ -10,7 +10,15 @@ index 2fc14aa063..55943c44ca 100644
  #include <map>
  #include <memory>
  #include <mutex>
-@@ -118,7 +119,14 @@ class UserProfile {
+@@ -17,6 +18,7 @@
+ #include <unordered_map>
+ #include <vector>
+ 
++#include "xenia/base/mutex.h"
+ #include "xenia/kernel/xam/user_property.h"
+ #include "xenia/kernel/xam/xam.h"
+ #include "xenia/kernel/xam/xdbf/gpd_info_profile.h"
+@@ -118,7 +120,14 @@ class UserProfile {
                 : xuid_;
    }
  
@@ -26,7 +34,30 @@ index 2fc14aa063..55943c44ca 100644
    // With no Live service to sign in to, a Live-enabled profile counts as
    // signed in to Live.
    uint32_t signin_state() const {
-@@ -198,6 +206,7 @@ class UserProfile {
+@@ -171,6 +180,7 @@ class UserProfile {
+ 
+   TitleAchievementStats GetTitleAchievementStats(uint32_t title_id) const {
+     TitleAchievementStats stats;
++    const auto gpd_lock = LockGpds();
+ 
+     // Get the GPD for this title
+     auto it = games_gpd_.find(title_id);
+@@ -191,16 +201,29 @@ class UserProfile {
+     return stats;
+   }
+ 
++  // Held while the loaded profile files are used, one for all profiles, as a
++  // title is added to every signed-in one. The global critical region, as the
++  // files' folder is read under it too.
++  [[nodiscard]] static global_unique_lock_type LockGpds() {
++    return global_critical_region::AcquireDirect();
++  }
++
+   friend class UserTracker;
+   friend class GpdAchievementBackend;
+   friend class ProfileManager;
++  friend class XamState;
+ 
   private:
    uint64_t xuid_;
    X_XAMACCOUNTINFO account_info_;
@@ -34,9 +65,19 @@ index 2fc14aa063..55943c44ca 100644
  
    GpdInfoProfile dashboard_gpd_;
    std::map<uint32_t, GpdInfoTitle> games_gpd_;
-@@ -216,6 +225,9 @@ class UserProfile {
++  // The last save of each file. Saves are numbered as their data is taken.
++  uint64_t last_save_ = 0;
++  std::mutex write_mutex_;
++  std::map<uint32_t, uint64_t> written_saves_;
+   std::vector<Property> properties_;  // Includes contexts!
+   std::mutex prop_mutex;              // 5841089C
+ 
+@@ -215,7 +238,12 @@ class UserProfile {
+   void WriteProfileIcon(XTileType tile_type,
                          std::span<const uint8_t> icon_data);
    std::vector<uint8_t> LoadGpd(const uint32_t title_id);
++  // Threads can save at once. Nothing else is locked while the file is written,
++  // and data that is older than what the file has is left out.
    bool WriteGpd(const uint32_t title_id);
 +  // Gives a GPD that couldn't be read another name, so that the one made
 +  // instead isn't written over it.

@@ -555,10 +555,10 @@ index 2549c34b9c..7eed7bbb15 100644
    // On Windows, SDL's joystick subsystem creates a hidden device-notification
    // window (WM_DEVICECHANGE + raw-input dispatch) on whichever thread inits
 diff --git a/src/xenia/kernel/xboxkrnl/xboxkrnl_debug.cc b/src/xenia/kernel/xboxkrnl/xboxkrnl_debug.cc
-index be457ab977..0723d02b72 100644
+index 50a8fb4922..59abc672c7 100644
 --- a/src/xenia/kernel/xboxkrnl/xboxkrnl_debug.cc
 +++ b/src/xenia/kernel/xboxkrnl/xboxkrnl_debug.cc
-@@ -1876,15 +1876,11 @@ void KeBugCheckEx_entry(dword_t code, dword_t param1, dword_t param2,
+@@ -1886,15 +1886,11 @@ void KeBugCheckEx_entry(dword_t code, dword_t param1, dword_t param2,
    auto* display_window = emulator->display_window();
    auto* imgui_drawer = emulator->imgui_drawer();
    if (display_window && imgui_drawer) {
