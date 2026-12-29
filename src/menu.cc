@@ -6,6 +6,7 @@
 #include "watch.h"
 #include "window.h"
 #include "xenia/base/logging.h"
+#include "xenia/hid/input_system.h"
 
 namespace pogue {
 
@@ -42,6 +43,21 @@ Menu::Menu(const std::string& title) {
   settings.log = [](void*, const char* line) { XELOGW("Menu: {}", line); };
   overlay_ = pogue_overlay_new(&settings);
   pogue_overlay_set_screenshot(overlay_, true);
+}
+
+void Menu::ShareControllers(bool only_players) {
+  xe::hid::device_heard = [helper = helper_](uint32_t joystick) { return pogue_overlay_sdl3_hears(helper, joystick); };
+  if (!only_players) {
+    return;
+  }
+  // (an empty list isn't none)
+  const std::vector<std::string> controllers = xe::hid::NamedDevices();
+  std::vector<const char*> ids;
+  for (const std::string& id : controllers) {
+    ids.push_back(id.c_str());
+  }
+  ids.push_back(nullptr);
+  pogue_overlay_sdl3_give(helper_, ids.data(), int(controllers.size()));
 }
 
 void Menu::SetIcon(SDL_Surface* icon) {

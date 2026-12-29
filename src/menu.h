@@ -29,6 +29,9 @@ class Menu final : public xe::ui::UIDrawer {
 
   SDL_WindowFlags window_flags() { return pogue_overlay_sdl3_window_flags(overlay_); }
   void Attach(SDL_Window* window) { helper_ = pogue_overlay_sdl3_attach(overlay_, window); }
+  // After that, and before SDL looks for controllers. The helper has SDL keep to those that are this copy's now, which with
+  // only_players are those it was given
+  void ShareControllers(bool only_players);
   // Whether the game must not see it
   bool HandleEvent(const SDL_Event& event) { return pogue_overlay_sdl3_event(helper_, &event); }
   bool HasInput() const { return pogue_overlay_has_input(overlay_); }

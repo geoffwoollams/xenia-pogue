@@ -1,16 +1,17 @@
 diff --git a/src/xenia/hid/input_system.cc b/src/xenia/hid/input_system.cc
-index 7191635261..25cf2a001a 100644
+index 7191635261..6aacdd7aaa 100644
 --- a/src/xenia/hid/input_system.cc
 +++ b/src/xenia/hid/input_system.cc
-@@ -12,6 +12,7 @@
+@@ -12,6 +12,8 @@
  #include <algorithm>
  #include <cstdlib>
  #include <cstring>
 +#include <optional>
++#include <sstream>
  
  #include "xenia/hid/input_system.h"
  
-@@ -42,6 +43,41 @@ DEFINE_transient_string(
+@@ -42,6 +44,54 @@ DEFINE_transient_string(
      "across out-of-process relaunch. Not persisted.",
      "HID");
  
@@ -49,10 +50,23 @@ index 7191635261..25cf2a001a 100644
 +  return !cvars::only_players || DevicePlayerSlot(id);
 +}
 +
++std::vector<std::string> NamedDevices() {
++  std::vector<std::string> ids;
++  std::istringstream list(cvars::device_players);
++  for (std::string entry; std::getline(list, entry, ';');) {
++    if (const size_t eq = entry.rfind('='); eq != std::string::npos) {
++      ids.push_back(entry.substr(0, eq));
++    }
++  }
++  return ids;
++}
++
++std::function<bool(uint32_t joystick)> device_heard;
++
  InputSystem::InputSystem(xe::ui::Window* window) : window_(window) {
  #ifdef XE_PLATFORM_WIN32
    portal_ = std::make_unique<HardwarePortal>();
-@@ -541,9 +577,7 @@ void InputSystem::ReconcileBindings() {
+@@ -541,9 +591,7 @@ void InputSystem::ReconcileBindings() {
      detached->display_name = l.info.display_name;
    }
  
@@ -63,7 +77,7 @@ index 7191635261..25cf2a001a 100644
    for (const LiveDevice* l : unbound) {
      if (!l->info.auto_bind) {
        continue;
-@@ -551,29 +585,10 @@ void InputSystem::ReconcileBindings() {
+@@ -551,29 +599,10 @@ void InputSystem::ReconcileBindings() {
      if (!l->info.stable_id.empty() && dismissed_ids_.count(l->info.stable_id)) {
        continue;
      }
@@ -96,10 +110,10 @@ index 7191635261..25cf2a001a 100644
      // it returns.
      auto& bindings = slot_bindings_[slot];
 diff --git a/src/xenia/hid/input_system.h b/src/xenia/hid/input_system.h
-index b99da7385c..0009a896cd 100644
+index b99da7385c..89d3cd40ab 100644
 --- a/src/xenia/hid/input_system.h
 +++ b/src/xenia/hid/input_system.h
-@@ -33,6 +33,11 @@ class Window;
+@@ -33,6 +33,16 @@ class Window;
  namespace xe {
  namespace hid {
  
@@ -107,12 +121,17 @@ index b99da7385c..0009a896cd 100644
 +bool OnlyPlayers();
 +// Whether device_players names the device, or no device has to be named.
 +bool DeviceWanted(std::string_view id);
++// The stable_ids that device_players names.
++std::vector<std::string> NamedDevices();
++// Whether the program hears the controller now, which may be another program's.
++// Empty: it hears all of them.
++extern std::function<bool(uint32_t joystick)> device_heard;
 +
  class InputSystem {
   public:
    explicit InputSystem(xe::ui::Window* window);
 diff --git a/src/xenia/hid/sdl/sdl_input_driver.cc b/src/xenia/hid/sdl/sdl_input_driver.cc
-index b80b7799c1..54e76f8280 100644
+index b80b7799c1..47b61f8a9d 100644
 --- a/src/xenia/hid/sdl/sdl_input_driver.cc
 +++ b/src/xenia/hid/sdl/sdl_input_driver.cc
 @@ -20,6 +20,7 @@
@@ -165,7 +184,22 @@ index b80b7799c1..54e76f8280 100644
      SDL_PumpEvents();
      xe::threading::Sleep(std::chrono::milliseconds(8));
    }
-@@ -679,8 +690,8 @@ void SDLInputDriver::HandleEvent(const SDL_Event& event) {
+@@ -357,8 +368,12 @@ X_RESULT SDLInputDriver::SetState(uint32_t user_index,
+     return X_ERROR_DEVICE_NOT_CONNECTED;
+   }
+ 
+-  if (!SDL_RumbleGamepad(controller->sdl, vibration->left_motor_speed,
+-                         vibration->right_motor_speed, 0)) {
++  // One that another program has now is that one's to shake.
++  const bool heard =
++      !device_heard || device_heard(SDL_GetGamepadID(controller->sdl));
++  if (!SDL_RumbleGamepad(controller->sdl,
++                         heard ? uint16_t(vibration->left_motor_speed) : uint16_t(0),
++                         heard ? uint16_t(vibration->right_motor_speed) : uint16_t(0), 0)) {
+     return X_ERROR_FUNCTION_FAILED;
+   }
+   return X_ERROR_SUCCESS;
+@@ -679,8 +694,8 @@ void SDLInputDriver::HandleEvent(const SDL_Event& event) {
    assert(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, SDL_EVENT_FIRST,
                          SDL_EVENT_LAST) < 0xFFFF);
  
@@ -176,7 +210,7 @@ index b80b7799c1..54e76f8280 100644
      SDL_FlushEvents(SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_FINGER_DOWN - 1);
      sdl_events_unflushed_ = 0;
    }
-@@ -708,8 +719,24 @@ void SDLInputDriver::HandleEvent(const SDL_Event& event) {
+@@ -708,8 +723,24 @@ void SDLInputDriver::HandleEvent(const SDL_Event& event) {
        }
        break;
      }
@@ -202,7 +236,7 @@ index b80b7799c1..54e76f8280 100644
        break;
      case SDL_EVENT_GAMEPAD_REMOVED:
        OnControllerDeviceRemoved(event);
-@@ -727,9 +754,206 @@ void SDLInputDriver::HandleEvent(const SDL_Event& event) {
+@@ -727,9 +758,206 @@ void SDLInputDriver::HandleEvent(const SDL_Event& event) {
    return;
  }
  
@@ -411,7 +445,7 @@ index b80b7799c1..54e76f8280 100644
    if (!controller) {
      assert_always();
      return;
-@@ -777,6 +1001,7 @@ void SDLInputDriver::OnControllerDeviceAdded(const SDL_Event& event) {
+@@ -777,6 +1005,7 @@ void SDLInputDriver::OnControllerDeviceAdded(const SDL_Event& event) {
      auto& state = controllers_.at(user_id);
      state = {controller, {}};
      state.xinput_slot = xinput_slot;
@@ -419,7 +453,7 @@ index b80b7799c1..54e76f8280 100644
      // XInput seems to start with packet_number = 1 .
      state.state_changed = true;
      UpdateXCapabilities(state);
-@@ -1045,10 +1270,7 @@ std::vector<InputDeviceInfo> SDLInputDriver::EnumerateDevices() {
+@@ -1045,10 +1274,7 @@ std::vector<InputDeviceInfo> SDLInputDriver::EnumerateDevices() {
      const char* name = GetDeviceName(sdl);
      auto* joystick = SDL_GetGamepadJoystick(sdl);
      if (joystick) {

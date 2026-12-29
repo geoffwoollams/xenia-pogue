@@ -3,6 +3,7 @@
 The controllers are made up (pads.c) and nothing outside sees them: /dev/input and /sys/class/input are folders of this test's own.
 Ends with 77 where that can't be. No display: SDL's dummy one, with the windows hidden, so none is in front."""
 import atexit
+import collections
 import glob
 import json
 import os
@@ -32,7 +33,7 @@ class Pad:
     """A controller. port: where it is plugged in. Numbers from 50 on are another model."""
 
     def __init__(self, number, port, serial=''):
-        self.number, self.port, self.open, self.rumbled = number, port, [], 0
+        self.number, self.port, self.open, self.rumbled = number, port, [], collections.Counter()
         self.node, self.place = f'/dev/input/event{number}', f'/sys/class/input/event{number}'
         os.makedirs(f'{self.place}/device')
         for name, text in ('uniq', serial), ('phys', f'usb-{port}/input0'):
@@ -54,11 +55,12 @@ class Pad:
             threading.Thread(target=self._hear, args=(caller,), daemon=True).start()
 
     def _hear(self, caller):
+        pid = struct.unpack('iii', caller.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
         try:
             while data := caller.recv(24):
                 if len(data) == 24:
                     _, _, kind, _, value = struct.unpack('qqHHi', data)
-                    self.rumbled += kind == FF and value > 0
+                    self.rumbled[pid] += kind == FF and value > 0
         except OSError:
             pass
         self.open.remove(caller)
@@ -135,6 +137,7 @@ atexit.register(shutil.rmtree, work, True)
 atexit.register(lambda: [copy.program.kill() for copy in copies])
 subprocess.run(['cc', '-shared', '-fPIC', '-O1', '-o', f'{work}/pads.so', f'{os.path.dirname(os.path.abspath(__file__))}/pads.c'], check=True)
 ENV['LD_PRELOAD'] = f'{work}/pads.so'
+ENV['XDG_RUNTIME_DIR'] = work   # where the copies tell each other whose the controllers are
 # Numbered as their device files are, not as they were plugged in
 third, first, second, other = Pad(12, 3), Pad(3, 1), Pad(7, 2), Pad(50, 4)
 time.sleep(1)
@@ -147,8 +150,9 @@ one = Copy('--only-players', '--player', f'{like}=1', '--log', log)
 two = Copy('--only-players', '--player', f'{like}#2=1')
 keys = Copy('--only-players', '--player', 'keyboard=1')
 none = Copy('--only-players')
+earlier = Copy()
 free = Copy()
-everyone = [one, two, keys, none, free]
+everyone = [one, two, keys, none, free, earlier]
 said = [copy.heard() for copy in everyone]
 check('nobody is in front', all('ready, not in front' in lines for lines in said), said)
 
@@ -184,29 +188,30 @@ def answers(what, expected):
 
 
 first.press(A)
-answers('the first is only the first copy\'s', [True, False, False, False, False])
+answers('the first is only the first copy\'s', [True, False, False, False, False, False])
 second.press(A)
-answers('the second is only the second copy\'s', [False, True, False, False, False])
+answers('the second is only the second copy\'s', [False, True, False, False, False, False])
 third.press(A)
 other.press(A)
-answers('others are nobody\'s', [False] * 5)
+answers('others are for the copy that was used last', [False, False, False, False, True, False])
 time.sleep(1)
 opened = [[pad.port for pad in (first, second, third, other) if copy.program.pid in pad.openers()] for copy in everyone]
-check('only their own are open', opened == [[1], [2], [], [], [1, 2, 3, 4]], opened)
+check('only their own are open', opened == [[1], [2], [], [], [1, 2, 3, 4], [1, 2, 3, 4]], opened)
 second.press(X)
-check('only their own rumble', [first.rumbled, second.rumbled > 0, third.rumbled] == [0, True, 0],
-      first.rumbled, second.rumbled, third.rumbled)
+other.press(X)   # (whoever has all of them plays with all as one player)
+said = [[copy.program.pid for copy in everyone if pad.rumbled[copy.program.pid]] for pad in (first, second, third, other)]
+check('only their own rumble', said == [[], [two.program.pid], [free.program.pid], [free.program.pid]], said, [copy.program.pid for copy in everyone])
 [copy.heard() for copy in everyone]
 second.press(VIEW, B)
 said = [copy.heard() for copy in everyone]
-check('the menu is its own player\'s', [('menu opened' in lines) for lines in said] == [False, True, False, False, False], said)
+check('the menu is its own player\'s', [('menu opened' in lines) for lines in said] == [False, True, False, False, False, False], said)
 second.press(B)
 check('and closes', 'menu closed' in two.heard())
 for copy in everyone:
     copy.program.send_signal(signal.SIGUSR1)
 said = [copy.heard() for copy in everyone]
-check('keys are for who plays with them', [('menu opened' in lines) for lines in said] == [False, False, True, False, True], said)
-for copy in (keys, free):
+check('keys are for who plays with them', [('menu opened' in lines) for lines in said] == [False, False, True, False, True, True], said)
+for copy in (keys, free, earlier):
     copy.program.send_signal(signal.SIGUSR1)
 [copy.heard() for copy in everyone]
 
@@ -241,17 +246,17 @@ unplug(first)
 first = Pad(20, 9)
 plugged(first, one)
 first.press(A)
-answers('back with its own copy', [True, False, False, False, False])
+answers('back with its own copy', [True, False, False, False, False, False])
 # Two away, and the second comes back first, where it was
 unplug(first, second)
 second = Pad(21, 2)
 plugged(second, two)
 second.press(A)
-answers('the second comes back first', [False, True, False, False, False])
+answers('the second comes back first', [False, True, False, False, False, False])
 first = Pad(22, 5)
 plugged(first, one)
 first.press(A)
-answers('then the first', [True, False, False, False, False])
+answers('then the first', [True, False, False, False, False, False])
 # Two away, and one comes back where neither was: nobody can tell which, so it waits for the other
 unplug(first, second)
 second = Pad(23, 8)
@@ -266,8 +271,8 @@ plugged(first, two)
 second.press(B)
 [each.heard() for each in everyone]
 first.press(A)
-answers('both are back, in the order of their places', [False, True, False, False, False])
+answers('both are back, in the order of their places', [False, True, False, False, False, False])
 second.press(A)
-answers('and the other', [True, False, False, False, False])
+answers('and the other', [True, False, False, False, False, False])
 print('players:', 'all passed' if not failed else f'{len(failed)} failed')
 sys.exit(1 if failed else 0)

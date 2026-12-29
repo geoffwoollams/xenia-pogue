@@ -264,6 +264,7 @@ bool GameWindow::OpenImpl() {
     return false;
   }
   menu->Attach(window_);
+  menu->ShareControllers(only_players);
   if (inside) {
     // It has its size from then on
     SDL_ShowWindow(window_);
