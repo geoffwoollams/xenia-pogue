@@ -394,7 +394,7 @@ index 1b26a8314d..2b296b005f 100644
          Close();
        }
 diff --git a/src/xenia/ui/imgui_drawer.cc b/src/xenia/ui/imgui_drawer.cc
-index 3bad143e9e..81cfdf8adb 100644
+index 359eeca1cf..3fef0eaf14 100644
 --- a/src/xenia/ui/imgui_drawer.cc
 +++ b/src/xenia/ui/imgui_drawer.cc
 @@ -23,6 +23,7 @@

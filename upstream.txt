@@ -2,7 +2,7 @@
 # and the commit. Under each is what was left out of it, in .gitignore's way of writing: what isn't built, and what nobody
 # may pass on. .git* is left out of all of them, as those files would steer this repository's git.
 # scripts/update-source.sh writes the folder from this file, and the commits here.
-xenia-edge https://github.com/has207/xenia-edge.git e5158a608867d11e7004cf75ef1e1ab80f8c6349
+xenia-edge https://github.com/has207/xenia-edge.git 06f3bc3f4d6bd83c354eef93d6150821ca834a21
     # Microsoft's, or like it: the dashboard's patch, which holds a script of theirs, and fonts that stand in for the console's
     /assets/patches/
     /assets/system_font/
@@ -34,6 +34,13 @@ xenia-edge https://github.com/has207/xenia-edge.git e5158a608867d11e7004cf75ef1e
     /src/xenia/gpu/d3d12/
     /src/xenia/gpu/metal/
     /src/xenia/net/nostr/
+    /src/xenia/net/title_servers/frpg2_server.*
+    /src/xenia/net/title_servers/protobuf.*
+    /src/xenia/net/title_servers/relay_store.*
+    /src/xenia/net/title_servers/reliable_udp.*
+    /src/xenia/net/title_servers/title_servers.*
+    # (src/leaderboard_store.* are ours in its place)
+    /src/xenia/net/leaderboard_store.*
     /src/xenia/ui/d3d12/
     /src/xenia/ui/metal/
     /third_party/binutils/

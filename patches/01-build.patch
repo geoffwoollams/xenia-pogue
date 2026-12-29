@@ -18,19 +18,17 @@ index a505f68868..aea02c4f3c 100644
      # Link group so executables resolve circular static-lib deps.
      set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--start-group")
 diff --git a/src/xenia/CMakeLists.txt b/src/xenia/CMakeLists.txt
-index 311b495754..b3707158a2 100644
+index d5b15787d0..33ea4a52d6 100644
 --- a/src/xenia/CMakeLists.txt
 +++ b/src/xenia/CMakeLists.txt
-@@ -40,8 +40,7 @@ if(APPLE)
+@@ -40,6 +40,5 @@ if(APPLE)
    add_subdirectory(ui/metal)
  endif()
  add_subdirectory(vfs)
 -add_subdirectory(app/discord)
 -add_subdirectory(app)
 +add_subdirectory(${XENIA_POGUE_SRC} ${CMAKE_BINARY_DIR}/xenia-pogue)
- 
- if(WIN32)
-   add_subdirectory(apu/xaudio2)
+ add_subdirectory(hid/keyboard)
 diff --git a/src/xenia/kernel/CMakeLists.txt b/src/xenia/kernel/CMakeLists.txt
 index 426f924cef..158a77205c 100644
 --- a/src/xenia/kernel/CMakeLists.txt
@@ -45,21 +43,22 @@ index 426f924cef..158a77205c 100644
  if(XE_TARGET_X86_64)
    target_compile_definitions(xenia-kernel PRIVATE
 diff --git a/src/xenia/net/CMakeLists.txt b/src/xenia/net/CMakeLists.txt
-index a04c7c27dc..f26fd075c4 100644
+index 4dd004e267..cea89c1843 100644
 --- a/src/xenia/net/CMakeLists.txt
 +++ b/src/xenia/net/CMakeLists.txt
 @@ -1,9 +1,13 @@
  add_library(xenia-net STATIC)
  xe_platform_sources(xenia-net ${CMAKE_CURRENT_SOURCE_DIR})
 -xe_platform_sources(xenia-net ${CMAKE_CURRENT_SOURCE_DIR}/nostr)
+-xe_platform_sources(xenia-net ${CMAKE_CURRENT_SOURCE_DIR}/title_servers)
 +# Play over the internet is left out
 +get_target_property(_net_sources xenia-net SOURCES)
 +list(FILTER _net_sources EXCLUDE REGEX
 +  "/(internet_transport|live_room|session_listings|session_counts|port_mapper|nat_probe)\\.(cc|h)$")
 +set_property(TARGET xenia-net PROPERTY SOURCES ${_net_sources})
- xe_platform_sources(xenia-net ${CMAKE_CURRENT_SOURCE_DIR}/title_servers)
++target_sources(xenia-net PRIVATE title_servers/query_search.cc)
  target_link_libraries(xenia-net PUBLIC mbedtls xenia-base
--  PRIVATE asio juice miniupnpc secp256k1)
+-  PRIVATE asio juice miniupnpc secp256k1 zlib-ng)
 +  PRIVATE asio)
  if(WIN32)
    target_link_libraries(xenia-net PRIVATE crypt32 iphlpapi)
@@ -78,7 +77,7 @@ index 14ac2c3e8c..35d3ddca3a 100644
  xe_target_defaults(xenia-patcher)
  
 diff --git a/src/xenia/ui/CMakeLists.txt b/src/xenia/ui/CMakeLists.txt
-index b92bd93ab8..a176e40023 100644
+index 4f21cb9b99..a176e40023 100644
 --- a/src/xenia/ui/CMakeLists.txt
 +++ b/src/xenia/ui/CMakeLists.txt
 @@ -7,8 +7,19 @@ file(GLOB _ui_exclude
@@ -107,7 +106,7 @@ index b92bd93ab8..a176e40023 100644
  endif()
  target_link_libraries(xenia-ui PUBLIC xenia-base)
 -if(NOT CMAKE_SYSTEM_NAME STREQUAL "Android")
--  # mbedtls: the system update's SHA-256 in system_files_installer_wx.cc.
+-  # mbedtls: download SHA-256 checks in http_download_wx.cc.
 -  target_link_libraries(xenia-ui PUBLIC xe-wxWidgets PRIVATE mbedtls)
 -endif()
  if(WIN32)

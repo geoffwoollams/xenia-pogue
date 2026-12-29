@@ -22,6 +22,7 @@
 #include "xenia/kernel/usb_microphone.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/voice_headset.h"
 #include "xenia/kernel/xam/xam_live.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_state.h"
@@ -89,6 +90,7 @@ KernelState::KernelState(Emulator* emulator)
   xenia_assert(fixed_alloc_worked);
 
   usb_microphone_ = std::make_unique<UsbMicrophone>(this);
+  voice_headset_ = std::make_unique<VoiceHeadset>(this);
 }
 
 KernelState::~KernelState() {
@@ -104,8 +106,9 @@ KernelState::~KernelState() {
   guest_scheduler_->Shutdown();
   // Guest code may have re-armed one since.
   XTimer::CancelAll();
-  // Its recording thread queues DPCs.
+  // Their recording and playback threads queue DPCs.
   usb_microphone_.reset();
+  voice_headset_.reset();
   for (auto& dpcs : processor_dpcs_) {
     dpcs.thread.reset();
     dpcs.event.reset();
@@ -1439,6 +1442,32 @@ void KernelState::PendOverlapped(uint32_t overlapped_ptr) {
     if (ev && ev->type() == XObject::Type::Event) {
       ev.get<XEvent>()->Reset();
     }
+  }
+}
+
+std::function<void(std::function<X_RESULT(uint32_t&, uint32_t&)>)>
+KernelState::PendCancelableOverlapped(uint32_t overlapped_ptr) {
+  PendOverlapped(overlapped_ptr);
+  const X_HANDLE thread_handle = XThread::GetCurrentThreadHandle();
+  const auto id = cancelable_overlapped_.Add(overlapped_ptr, thread_handle);
+  return [this, overlapped_ptr, thread_handle,
+          id](std::function<X_RESULT(uint32_t&, uint32_t&)> callback) {
+    if (!cancelable_overlapped_.Claim(overlapped_ptr, id)) {
+      return;
+    }
+    uint32_t extended_error, length;
+    const X_RESULT result = callback(extended_error, length);
+    CompleteOverlappedEx(overlapped_ptr, result, extended_error, length,
+                         thread_handle);
+  };
+}
+
+void KernelState::CancelOverlapped(uint32_t overlapped_ptr) {
+  if (const auto thread_handle =
+          cancelable_overlapped_.Cancel(overlapped_ptr)) {
+    CompleteOverlappedEx(overlapped_ptr, X_ERROR_CANCELLED,
+                         X_HRESULT_FROM_WIN32(X_ERROR_CANCELLED), 0,
+                         *thread_handle);
   }
 }
 

@@ -10,6 +10,7 @@
 #include "xenia/kernel/util/game_info_database.h"
 
 #include <algorithm>
+#include <iterator>
 #include <span>
 #include <string_view>
 
@@ -21,14 +22,36 @@ namespace kernel {
 namespace util {
 
 namespace {
-// What the XLAST editor fills a new string with, which some titles kept.
-constexpr std::string_view kStringPlaceholder = "<String text>";
+// Text of strings nobody wrote, which many titles kept.
+constexpr std::string_view kPlaceholders[] = {
+    "<String text>",
+    "<Insert display string text>",
+    "<String Placeholder>",
+    "<Translated text>",
+};
+
+bool IsPlaceholder(std::string_view name) {
+  return std::ranges::find(kPlaceholders, name) != std::end(kPlaceholders);
+}
 
 // Whether |name| tells players something, which a placeholder or a name several
 // of |names| share, such as one left to be translated, doesn't.
 bool Tells(const std::string& name, std::span<const std::string> names) {
-  return !name.empty() && name != kStringPlaceholder &&
+  return !name.empty() && !IsPlaceholder(name) &&
          std::ranges::count(names, name) == 1;
+}
+
+// What to call something named |name| next to |names| when |friendly_name| is
+// what the XLAST names it, empty when nothing.
+std::string BestName(std::string name, std::span<const std::string> names,
+                     std::string friendly_name) {
+  if (Tells(name, names)) {
+    return name;
+  }
+  if (!friendly_name.empty()) {
+    return friendly_name;
+  }
+  return IsPlaceholder(name) ? "" : name;
 }
 }  // namespace
 
@@ -188,7 +211,7 @@ GameInfoDatabase::PropertyBag GameInfoDatabase::GetPropertyBag(
 }
 
 GameInfoDatabase::Field GameInfoDatabase::GetField(
-    const xam::ViewFieldEntry& field_entry) const {
+    const xam::ViewFieldEntry& field_entry, XLanguage language) const {
   Field field = {};
 
   field.property_id = field_entry.property_id;
@@ -198,7 +221,7 @@ GameInfoDatabase::Field GameInfoDatabase::GetField(
   field.ordinal = field_entry.ordinal;
   field.field_type = field_entry.field_type;
   field.format_type = field_entry.format_type;
-  field.name = GetLocalizedString(field_entry.string_id);
+  field.name = GetLocalizedString(field_entry.string_id, language);
 
   if (field.name.empty()) {
     field.name = xam::AttributeIdToName(field.attribute_id);
@@ -208,7 +231,7 @@ GameInfoDatabase::Field GameInfoDatabase::GetField(
 }
 
 std::optional<GameInfoDatabase::StatsView> GameInfoDatabase::GetStatsView(
-    const uint32_t id) const {
+    const uint32_t id, XLanguage language) const {
   if (!is_valid_) {
     return std::nullopt;
   }
@@ -238,20 +261,53 @@ std::optional<GameInfoDatabase::StatsView> GameInfoDatabase::GetStatsView(
   stats_view.view.shared_index = xdbf_stats_view->view_entry.shared_index;
 
   stats_view.view.name =
-      GetLocalizedString(xdbf_stats_view->view_entry.string_id);
+      GetLocalizedString(xdbf_stats_view->view_entry.string_id, language);
 
   for (const auto& column : xdbf_stats_view->shared_view.column_entries) {
-    stats_view.shared_view.column_entries.push_back(GetField(column));
+    stats_view.shared_view.column_entries.push_back(GetField(column, language));
   }
 
   for (const auto& row : xdbf_stats_view->shared_view.row_entries) {
-    stats_view.shared_view.row_entries.push_back(GetField(row));
+    stats_view.shared_view.row_entries.push_back(GetField(row, language));
   }
 
   stats_view.shared_view.properties =
       GetPropertyBag(xdbf_stats_view->shared_view.property_bag);
 
   return stats_view;
+}
+
+std::optional<GameInfoDatabase::StatsView>
+GameInfoDatabase::GetEnglishStatsView(uint32_t id) const {
+  auto view = GetStatsView(id, XLanguage::kEnglish);
+  if (!view) {
+    return std::nullopt;
+  }
+  std::vector<std::string> names;
+  for (const auto& other : *spa_gamedata_->GetStatsViews()) {
+    names.push_back(
+        GetLocalizedString(other.view_entry.string_id, XLanguage::kEnglish));
+  }
+  view->view.name = BestName(
+      view->view.name, names,
+      xlast_gamedata_ ? xlast_gamedata_->GetStatsViewFriendlyName(id) : "");
+
+  names.clear();
+  for (const Field& column : view->shared_view.column_entries) {
+    if (column.attribute_id < xam::kFirstLiveColumn) {
+      names.push_back(column.name);
+    }
+  }
+  for (Field& column : view->shared_view.column_entries) {
+    if (column.attribute_id < xam::kFirstLiveColumn) {
+      column.name = BestName(column.name, names,
+                             xlast_gamedata_
+                                 ? xlast_gamedata_->GetStatsColumnFriendlyName(
+                                       id, column.attribute_id)
+                                 : "");
+    }
+  }
+  return view;
 }
 
 GameInfoDatabase::Presence GameInfoDatabase::GetPresence() const {

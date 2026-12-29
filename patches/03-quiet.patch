@@ -235,10 +235,10 @@ index e0a6630214..02a800f6d7 100644
  
  bool SetProcessPriorityClass(const uint32_t priority_class) { return true; }
 diff --git a/src/xenia/emulator.cc b/src/xenia/emulator.cc
-index 6cfca1e622..e4d730cc9c 100644
+index 497eddd0f7..e3c382ad39 100644
 --- a/src/xenia/emulator.cc
 +++ b/src/xenia/emulator.cc
-@@ -50,7 +50,6 @@
+@@ -51,7 +51,6 @@
  #include "xenia/kernel/xam/live_friends.h"
  #include "xenia/kernel/xam/system_manifest.h"
  #include "xenia/kernel/xam/title_image_device.h"
@@ -246,7 +246,7 @@ index 6cfca1e622..e4d730cc9c 100644
  #include "xenia/kernel/xam/xam_content_device.h"
  #include "xenia/kernel/xam/xam_module.h"
  #include "xenia/kernel/xam/xam_state.h"
-@@ -62,7 +61,6 @@
+@@ -64,7 +63,6 @@
  #include "xenia/kernel/xfile.h"
  #include "xenia/kernel/xthread.h"
  #include "xenia/memory.h"
@@ -254,7 +254,7 @@ index 6cfca1e622..e4d730cc9c 100644
  #include "xenia/ui/imgui_dialog.h"
  #include "xenia/ui/imgui_drawer.h"
  #include "xenia/ui/window.h"
-@@ -160,7 +158,6 @@ DEFINE_string(apu, "sdl", "Audio system. Use: " APU_OPTIONS, "APU");
+@@ -163,7 +161,6 @@ DEFINE_string(apu, "sdl", "Audio system. Use: " APU_OPTIONS, "APU");
  DEFINE_string(gpu, "vulkan", "Graphics system. Use: " GPU_OPTIONS, "GPU");
  #endif
  
@@ -262,7 +262,7 @@ index 6cfca1e622..e4d730cc9c 100644
  DECLARE_bool(in_process_title_relaunch);
  
  DEFINE_path(xefu_path, "",
-@@ -287,7 +284,6 @@ void Emulator::Shutdown() {
+@@ -292,7 +289,6 @@ void Emulator::Shutdown() {
    kernel_state_.reset();
    file_system_.reset();
    patcher_.reset();
@@ -270,7 +270,7 @@ index 6cfca1e622..e4d730cc9c 100644
  
    processor_.reset();
    export_resolver_.reset();
-@@ -439,8 +435,6 @@ X_STATUS Emulator::Setup(
+@@ -444,8 +440,6 @@ X_STATUS Emulator::Setup(
      LOAD_KERNEL_MODULE(xbdm::XbdmModule);
    }
  #undef LOAD_KERNEL_MODULE
@@ -279,7 +279,7 @@ index 6cfca1e622..e4d730cc9c 100644
  
    ExceptionHandler::Install(Emulator::ExceptionCallbackThunk, this);
  
-@@ -638,7 +632,6 @@ X_STATUS Emulator::MountDevice(std::unique_ptr<vfs::Device> device,
+@@ -643,7 +637,6 @@ X_STATUS Emulator::MountDevice(std::unique_ptr<vfs::Device> device,
  
    file_system_->UnregisterSymbolicLink(kDefaultPartitionSymbolicLink);
    file_system_->UnregisterSymbolicLink(kDefaultGameSymbolicLink);
@@ -287,7 +287,7 @@ index 6cfca1e622..e4d730cc9c 100644
  
    // Create symlinks to the device.
    file_system_->RegisterSymbolicLink(kDefaultGameSymbolicLink, mount_path);
-@@ -1826,136 +1819,24 @@ void Emulator::EmptyTitleCache() {
+@@ -1831,136 +1824,24 @@ void Emulator::EmptyTitleCache() {
    }
  }
  
@@ -440,7 +440,7 @@ index 6cfca1e622..e4d730cc9c 100644
  }
  
  bool Emulator::ExceptionCallbackThunk(Exception* ex, void* data) {
-@@ -2344,15 +2225,8 @@ void Emulator::ReportGuestCrash(kernel::XThread* thread, uint32_t pc,
+@@ -2349,15 +2230,8 @@ void Emulator::ReportGuestCrash(kernel::XThread* thread, uint32_t pc,
    }
    FlushLog();
  
@@ -458,7 +458,7 @@ index 6cfca1e622..e4d730cc9c 100644
  }
  
  void Emulator::WaitUntilExit() {
-@@ -3006,17 +2880,6 @@ X_STATUS Emulator::PrepareLaunch(const std::filesystem::path& path,
+@@ -3012,17 +2886,6 @@ X_STATUS Emulator::PrepareLaunch(const std::filesystem::path& path,
    main_thread_ = main_thread;
    on_launch(title_id_.value(), title_name_);
  
@@ -477,7 +477,7 @@ index 6cfca1e622..e4d730cc9c 100644
  }
  
 diff --git a/src/xenia/emulator.h b/src/xenia/emulator.h
-index 71d8d06095..1cfcfc00ac 100644
+index 8899b260e4..6f188c00ae 100644
 --- a/src/xenia/emulator.h
 +++ b/src/xenia/emulator.h
 @@ -32,7 +32,6 @@
@@ -488,7 +488,7 @@ index 71d8d06095..1cfcfc00ac 100644
  #include "xenia/ui/immediate_drawer.h"
  #include "xenia/vfs/device.h"
  #include "xenia/vfs/virtual_file_system.h"
-@@ -261,8 +260,6 @@ class Emulator {
+@@ -268,8 +267,6 @@ class Emulator {
  
    patcher::Patcher* patcher() const { return patcher_.get(); }
  
@@ -497,7 +497,7 @@ index 71d8d06095..1cfcfc00ac 100644
    kernel::util::GameInfoDatabase* game_info_database() const {
      return game_info_database_.get();
    }
-@@ -539,8 +536,8 @@ class Emulator {
+@@ -546,8 +543,8 @@ class Emulator {
      current_disc_number_ = disc_number;
    }
  
@@ -508,7 +508,7 @@ index 71d8d06095..1cfcfc00ac 100644
  
    // The disc a system title finds in the drive, which goes in through its open
    // tray. A launch starts with the drive empty.
-@@ -735,12 +732,10 @@ class Emulator {
+@@ -746,12 +743,10 @@ class Emulator {
    std::unique_ptr<cpu::ExportResolver> export_resolver_;
    std::unique_ptr<vfs::VirtualFileSystem> file_system_;
    std::unique_ptr<patcher::Patcher> patcher_;
@@ -542,10 +542,10 @@ index 6a100dce0f..ade7c73294 100644
    return GraphicsSystem::Setup(processor, kernel_state, app_context,
                                 with_presentation);
 diff --git a/src/xenia/helper/sdl/sdl_helper.cc b/src/xenia/helper/sdl/sdl_helper.cc
-index b31f4725d7..ba4d770fa8 100644
+index 2549c34b9c..7eed7bbb15 100644
 --- a/src/xenia/helper/sdl/sdl_helper.cc
 +++ b/src/xenia/helper/sdl/sdl_helper.cc
-@@ -60,7 +60,7 @@ bool SDLHelper::SetHints() {
+@@ -108,7 +108,7 @@ bool SDLHelper::SetHints() {
    // SDL3 replaced SDL_HINT_AUDIO_DEVICE_APP_NAME with app metadata. Backends
    // (PulseAudio, PipeWire, WASAPI session names, etc.) read this for the
    // user-facing device label.

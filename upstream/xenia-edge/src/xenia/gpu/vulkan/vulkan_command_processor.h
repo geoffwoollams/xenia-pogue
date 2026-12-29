@@ -390,6 +390,39 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // fault copies, each of which is awaited.
   ReadbackStagingBuffer resolve_fault_readback_;
   uint32_t resolve_fault_readback_size_ = 0;
+  // Resolve output copied into a CPU-readable buffer in the submission of the
+  // resolve. Everything but the handles is under resolve_read_mutex_.
+  struct StagedResolve {
+    ReadbackStagingBuffer buffer;
+    uint32_t size = 0;
+    // Signaled once the submission is complete. The completion timeline's
+    // fences are the GPU thread's only.
+    VkFence fence = VK_NULL_HANDLE;
+    // Destination and submission, 0 if there is no output to read.
+    uint64_t resolve_key = 0;
+    uint64_t submission = 0;
+    // Page-aligned guest address of the start of the buffer.
+    uint32_t base = 0;
+    // The fence has been or will be submitted since it was last reset.
+    bool pending = false;
+    // A faulting thread is waiting for it or copying from it.
+    bool reading = false;
+  };
+  // Enough for a few destinations with several frames in flight, chosen, not
+  // measured.
+  static constexpr size_t kStagedResolveCount = 8;
+  static constexpr uint32_t kMaxStagedResolveBytes = 8 * 1024 * 1024;
+  std::array<StagedResolve, kStagedResolveCount> staged_resolves_;
+  void StageResolveOutput(uint64_t resolve_key, uint32_t address,
+                          uint32_t length);
+  void DropStagedResolve(uint64_t resolve_key);
+  StagedResolve* AcquireStagedResolve(uint64_t resolve_key,
+                                      uint64_t submission);
+  bool CopyStagedResolveToGuestRam(
+      const StagedResolve& staged,
+      const std::vector<std::pair<uint32_t, uint32_t>>& ranges);
+  void SubmitStagedResolveFences(uint64_t submission);
+  void DestroyStagedResolves();
   void PrepareReadbackStagingEviction();
   void InvalidateReadbackStaging(const ReadbackStagingBuffer& buffer);
   // The staging pool. Included here rather than with the other fragments
@@ -641,14 +674,15 @@ class VulkanCommandProcessor final : public CommandProcessor {
     viz_predicate_buffer_failed_ = false;
   }
 
-  void UpdateDynamicState(const draw_util::ViewportInfo& viewport_info,
-                          bool primitive_polygonal,
-                          reg::RB_DEPTHCONTROL normalized_depth_control,
-                          uint32_t draw_resolution_scale_x,
-                          uint32_t draw_resolution_scale_y,
-                          bool depth_bias_in_pixel_shader,
-                          bool window_offset_in_edram,
-                          uint32_t alpha_7e3_companion_blends);
+  // Whether the unit of the host depth bias is exact and the same at every
+  // depth.
+  bool IsDepthBiasForceUnorm() const;
+  void UpdateDynamicState(
+      const draw_util::ViewportInfo& viewport_info, bool primitive_polygonal,
+      reg::RB_DEPTHCONTROL normalized_depth_control,
+      uint32_t draw_resolution_scale_x, uint32_t draw_resolution_scale_y,
+      bool depth_bias_in_pixel_shader, bool depth_bias_constant_in_viewport,
+      bool window_offset_in_edram, uint32_t alpha_7e3_companion_blends);
   void UpdateSystemConstantValues(
       bool primitive_polygonal,
       const PrimitiveProcessor::ProcessingResult& primitive_processing_result,

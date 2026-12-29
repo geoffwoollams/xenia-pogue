@@ -14,6 +14,8 @@ for p in patches/*.patch; do
 done
 # In place of a header of Microsoft's
 cp src/pe_image.h "$new/src/xenia/base/pe_image.h"
+# Scores are kept on this computer
+cp src/leaderboard_store.h src/leaderboard_store.cc "$new/src/xenia/net/"
 # What the windows say, in other languages
 cp src/shown.h "$new/src/xenia/ui/shown.h"
 # What its build puts into the program from these places. The picture of a profile without one:

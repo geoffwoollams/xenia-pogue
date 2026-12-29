@@ -84,6 +84,7 @@ void UpdateLiveConnection(KernelState* kernel_state) {
     if (changed) {
       ReportLiveConnection(kernel_state, online);
     }
+    xam->RestoreLeaderboards();
   } else {
     // Signing in to Live starts the title's XNet online, which needs the title
     // loaded. Starting it reports the connection.
@@ -416,7 +417,7 @@ void UpdateRichPresence(KernelState* kernel_state, uint32_t user_index,
 }
 
 void UpdateFriend(KernelState* kernel_state, uint32_t live_users,
-                  const net::presence::User& user, bool online) {
+                  const net::presence::User& user, bool online, bool on_lan) {
   // The sessions local users are in, where invites from friends end.
   std::vector<net::KeyId> own_sessions;
   if (auto xam = kernel_state->GetKernelModule<XamModule>("xam.xex")) {
@@ -427,7 +428,7 @@ void UpdateFriend(KernelState* kernel_state, uint32_t live_users,
     }
   }
   const auto change = kernel_state->emulator()->live_friends()->Update(
-      user, online, Now(), own_sessions);
+      user, online, Now(), own_sessions, on_lan);
   if (!change.changed) {
     return;
   }

@@ -61,7 +61,7 @@ index f774f51c3f..1ade3eb327 100644
              cur_patch->compressed_len - 4;  // -4 because of patch_data field
  
 diff --git a/src/xenia/cpu/xex_module.cc b/src/xenia/cpu/xex_module.cc
-index 9ac0b45990..60e97aab8b 100644
+index 32ffa5af8e..12f5df5854 100644
 --- a/src/xenia/cpu/xex_module.cc
 +++ b/src/xenia/cpu/xex_module.cc
 @@ -53,8 +53,6 @@ DEFINE_bool(
@@ -416,10 +416,10 @@ index 9ac0b45990..60e97aab8b 100644
    // Setup memory protection.
    for (uint32_t i = 0, page = 0; i < sec_header->page_descriptor_count; i++) {
 diff --git a/src/xenia/cpu/xex_module.h b/src/xenia/cpu/xex_module.h
-index f6e2d588ce..8b03a668ec 100644
+index d43bd03598..07220b0162 100644
 --- a/src/xenia/cpu/xex_module.h
 +++ b/src/xenia/cpu/xex_module.h
-@@ -293,7 +293,9 @@ class XexModule : public xe::cpu::Module {
+@@ -294,7 +294,9 @@ class XexModule : public xe::cpu::Module {
    void ReadSecurityInfo();
    // Applies a patch's header delta to |headers|, the base's own or a copy.
    // Returns 0 or ApplyPatch's error code.
@@ -430,7 +430,7 @@ index f6e2d588ce..8b03a668ec 100644
    // Whether image_ starts with a PE image.
    bool is_valid_executable() const;
 diff --git a/src/xenia/gpu/shader_storage.h b/src/xenia/gpu/shader_storage.h
-index 3c9f928e5b..ee04360b18 100644
+index 784f2183a3..7cc8839d4d 100644
 --- a/src/xenia/gpu/shader_storage.h
 +++ b/src/xenia/gpu/shader_storage.h
 @@ -148,12 +148,26 @@ inline uint64_t ReadShaderEntries(FILE* file, Callback&& callback) {
@@ -538,10 +538,10 @@ index 65c0c63964..36310a1ead 100644
                            (uint16_t)library->count);
  
 diff --git a/src/xenia/kernel/util/game_info_database.cc b/src/xenia/kernel/util/game_info_database.cc
-index dd7a841bcd..4e4d699cb5 100644
+index 2b1529de7b..5598858c5c 100644
 --- a/src/xenia/kernel/util/game_info_database.cc
 +++ b/src/xenia/kernel/util/game_info_database.cc
-@@ -68,7 +68,7 @@ void GameInfoDatabase::Init(const xam::SpaInfo* data) {
+@@ -91,7 +91,7 @@ void GameInfoDatabase::Init(const xam::SpaInfo* data) {
  }
  
  void GameInfoDatabase::Update(const xam::SpaInfo* new_spa) {
@@ -1267,10 +1267,10 @@ index dbf41b115c..2fb55bb3fa 100644
    }
  
 diff --git a/src/xenia/kernel/xam/xdbf/spa_info.h b/src/xenia/kernel/xam/xdbf/spa_info.h
-index b7f44a451d..3baa888a0d 100644
+index 2873db2031..74a848c4a9 100644
 --- a/src/xenia/kernel/xam/xdbf/spa_info.h
 +++ b/src/xenia/kernel/xam/xdbf/spa_info.h
-@@ -322,7 +322,7 @@ class SpaInfo : public XdbfFile {
+@@ -327,7 +327,7 @@ class SpaInfo : public XdbfFile {
    // Base info. There should be comparator between different SpaInfos and entry
    // with newer data should replace old one. Such situation can happen when game
    // adds achievements and so on with DLC.

@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -37,6 +38,7 @@
 #include "xenia/gpu/registers.h"
 #include "xenia/gpu/shader_storage.h"
 #include "xenia/gpu/spirv_shader_translator.h"
+#include "xenia/gpu/texture_cache.h"
 #include "xenia/gpu/vulkan/vulkan_render_target_cache.h"
 #include "xenia/gpu/vulkan/vulkan_shader.h"
 #include "xenia/gpu/xenos.h"
@@ -51,6 +53,9 @@ class VulkanCommandProcessor;
 // TODO(Triang3l): Create a common base for both the Vulkan and the Direct3D
 // implementations.
 class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
+ private:
+  struct PipelineCreationArguments;
+
  public:
   class PipelineLayoutProvider {
    public:
@@ -59,6 +64,16 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
 
    protected:
     PipelineLayoutProvider() = default;
+  };
+
+  // A copy of a pipeline with the texture state its pixel shader branches on
+  // built in, for the draws with exactly that state.
+  struct TextureStatePipeline {
+    SpirvShaderTranslator::TextureStateSpecialization texture_state;
+    // The next one of the same pipeline.
+    TextureStatePipeline* next;
+    // Null until it's created, and for good if that failed.
+    std::atomic<VkPipeline> pipeline{VK_NULL_HANDLE};
   };
 
   struct Pipeline {
@@ -95,6 +110,10 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
     // The SpirvShaderTranslator::Alpha7e3CompanionBlend of each color render
     // target's 2-bit alpha companion, 3 bits per render target.
     const uint32_t alpha_7e3_companion_blends;
+    // What the real pipeline is created with, set before that's queued.
+    std::shared_ptr<const PipelineCreationArguments> creation_arguments;
+    // Its copies for specific texture state, only for the draw thread.
+    TextureStatePipeline* texture_state_pipelines = nullptr;
 
     Pipeline(const PipelineLayoutProvider* pipeline_layout_provider,
              uint32_t alpha_7e3_companion_blends)
@@ -116,7 +135,9 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
           late_bound(other.late_bound.load(std::memory_order_acquire)),
           creation_sequence(
               other.creation_sequence.load(std::memory_order_acquire)),
-          alpha_7e3_companion_blends(other.alpha_7e3_companion_blends) {}
+          alpha_7e3_companion_blends(other.alpha_7e3_companion_blends),
+          creation_arguments(other.creation_arguments),
+          texture_state_pipelines(other.texture_state_pipelines) {}
 
     // Move constructor
     Pipeline(Pipeline&& other) noexcept
@@ -133,7 +154,9 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
           late_bound(other.late_bound.load(std::memory_order_acquire)),
           creation_sequence(
               other.creation_sequence.load(std::memory_order_acquire)),
-          alpha_7e3_companion_blends(other.alpha_7e3_companion_blends) {}
+          alpha_7e3_companion_blends(other.alpha_7e3_companion_blends),
+          creation_arguments(std::move(other.creation_arguments)),
+          texture_state_pipelines(other.texture_state_pipelines) {}
 
     // Deleted copy assignment to prevent accidental copying
     Pipeline& operator=(const Pipeline&) = delete;
@@ -220,8 +243,13 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   SpirvShaderTranslator::Modification GetCurrentPixelShaderModification(
       const Shader& shader, uint32_t interpolator_mask, uint32_t param_gen_pos,
       reg::RB_DEPTHCONTROL normalized_depth_control,
-      uint32_t normalized_color_mask,
-      bool apply_polygon_offset_in_shader) const;
+      uint32_t normalized_color_mask, bool apply_polygon_offset_in_shader,
+      const PrimitiveProcessor::ProcessingResult& primitive_processing_result)
+      const;
+  PipelineGeometryShader GetCurrentGeometryShader(
+      const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
+      reg::RB_DEPTHCONTROL normalized_depth_control,
+      uint32_t normalized_color_mask) const;
 
   // GuestSpirvShaderCache::Host, also for the viewport.
   bool raw_clipping_supported() const override;
@@ -243,6 +271,14 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
       uint32_t normalized_color_mask,
       VulkanRenderTargetCache::RenderPassKey render_pass_key, bool zpd_total,
       const AsyncPipelinePlan& async_plan, Pipeline** pipeline_out);
+
+  // The copy of a pipeline for the current state of the textures its pixel
+  // shader uses, or VK_NULL_HANDLE to draw with the pipeline itself. A missing
+  // copy is queued for the creation threads, or created here without
+  // async_shader_compilation, in which case the pipeline may still be pending.
+  // Call after requesting the textures of the draw.
+  VkPipeline GetTextureStatePipeline(Pipeline& pipeline,
+                                     const TextureCache& texture_cache);
 
   // True while this draw must be fed the ucode interpreter's inputs (full float
   // constants + ucode location). False once hot-swapped to the real VS.
@@ -393,8 +429,8 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
       }
     };
 
-    // Bumped for depth_float24_convert.
-    static constexpr uint32_t kVersion = 0x20261204;
+    // Bumped for PipelineStoredDescription::texture_state.
+    static constexpr uint32_t kVersion = 0x20261223;
   });
 
   // Pipeline storage constants.
@@ -405,6 +441,9 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   XEPACKEDSTRUCT(PipelineStoredDescription, {
     uint64_t description_hash;
     PipelineDescription description;
+    // If enabled, this is the copy of the pipeline for the texture state,
+    // stored after the pipeline itself.
+    SpirvShaderTranslator::TextureStateSpecialization texture_state;
   });
 
   // creation threads, with everything needed from caches pre-looked-up.
@@ -419,6 +458,14 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
     VkRenderPass render_pass;
     // For dynamic rendering (VK_KHR_dynamic_rendering / Vulkan 1.3).
     VulkanRenderTargetCache::RenderPassKey render_pass_key;
+    // The copy of the pipeline to create, or null to create the pipeline
+    // itself.
+    TextureStatePipeline* texture_state_pipeline = nullptr;
+
+    // Whether this creates the pipeline itself, not a copy of it.
+    bool IsFor(const Pipeline* requested_pipeline) const {
+      return !texture_state_pipeline && &pipeline->second == requested_pipeline;
+    }
   };
 
   // Can be called from multiple threads. use_try_claim atomically claims the
@@ -431,7 +478,17 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   // Translates shaders in parallel for storage loading.
   void TranslateShadersForStorage(
       const std::set<std::pair<uint64_t, uint64_t>>& translations_needed);
-  // Queues the creation of a pipeline loaded from storage for
+  // Writes a pipeline, or with texture_state.enabled its copy, to the storage
+  // if it's active.
+  void StorePipelineDescription(
+      const PipelineDescription& description,
+      const SpirvShaderTranslator::TextureStateSpecialization& texture_state);
+  // Adds a copy of a pipeline for the texture state, returning what to create
+  // it with.
+  PipelineCreationArguments AddTextureStatePipeline(
+      Pipeline& pipeline,
+      const SpirvShaderTranslator::TextureStateSpecialization& texture_state);
+  // Queues the creation of a pipeline or a copy of one loaded from storage for
   // ReplayStoredPipelines. Returns nullptr, or why it didn't.
   const char* QueueStoredPipeline(
       const PipelineStoredDescription& pipeline_stored_description);
@@ -628,6 +685,12 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
 
   // Previously used pipeline, to avoid lookups if the state wasn't changed.
   std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
+  // Few at once, for the pipelines draws wait for not to queue behind them.
+  static constexpr uint32_t kMaxPendingTextureStatePipelines = 4;
+  // A deque, as pipelines and queued requests have pointers to the elements.
+  std::deque<TextureStatePipeline> texture_state_pipelines_;
+  std::atomic<uint32_t> texture_state_pipelines_pending_{0};
+
   // Bound late by the current submission, maybe more than once.
   std::vector<Pipeline*> late_bound_pipelines_;
   // The latest Pipeline::creation_sequence among them.

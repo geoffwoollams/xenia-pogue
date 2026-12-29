@@ -872,7 +872,7 @@ index 43daa8137d..17c84bb04a 100644
  
  std::unique_ptr<PacketTransport> OpenHostTransport(const HostInterface& host,
 diff --git a/src/xenia/net/packet_transport.h b/src/xenia/net/packet_transport.h
-index 2133c6d4c5..9892ba9489 100644
+index b4545b73b1..99c6e146c3 100644
 --- a/src/xenia/net/packet_transport.h
 +++ b/src/xenia/net/packet_transport.h
 @@ -55,6 +55,9 @@ class PacketTransport {
@@ -882,10 +882,10 @@ index 2133c6d4c5..9892ba9489 100644
 +  // The title is about to use the network, which a transport may wait for
 +  // before it opens its port. Thread safe.
 +  virtual void Use() {}
-   // Moves a transport on the host network to another UDP port.
-   virtual bool SetPort(uint16_t port) { return false; }
-   // A Live session this console takes part in, by its key, whose other
-@@ -73,6 +76,10 @@ class PacketTransport {
+   // Whether |machine| was heard on the LAN, or what stands in for one, rather
+   // than only in a Live session over the internet.
+   virtual bool OnLan(const Mac& machine) const { return true; }
+@@ -76,6 +79,10 @@ class PacketTransport {
    }
  };
  
@@ -896,7 +896,7 @@ index 2133c6d4c5..9892ba9489 100644
  // Host byte order.
  struct UdpEndpoint {
    uint32_t address = 0;
-@@ -87,13 +94,50 @@ std::unique_ptr<PacketTransport> OpenKaiTransport(const Mac& mac,
+@@ -90,13 +97,50 @@ std::unique_ptr<PacketTransport> OpenKaiTransport(const Mac& mac,
                                                    UdpEndpoint engine,
                                                    std::string& error);
  
@@ -951,10 +951,10 @@ index 2133c6d4c5..9892ba9489 100644
  // |host|'s address, on UDP |port| both ways, and receives the datagrams that
  // arrive there as frames.
 diff --git a/src/xenia/net/xnet.cc b/src/xenia/net/xnet.cc
-index 930980e7c8..5accdd477a 100644
+index a65b35239b..64c796f654 100644
 --- a/src/xenia/net/xnet.cc
 +++ b/src/xenia/net/xnet.cc
-@@ -1484,6 +1484,7 @@ class XNet::Stream final : public XNetStream {
+@@ -1536,6 +1536,7 @@ class XNet::Stream final : public XNetStream {
      if (!state_->transport->healthy()) {
        return kWsaNetworkDown;
      }
@@ -962,7 +962,7 @@ index 930980e7c8..5accdd477a 100644
      return state_->Reserve(stream_, port);
    }
  
-@@ -1950,6 +1951,7 @@ uint32_t XNet::RegisterKey(const KeyId& id, const Key& key) {
+@@ -2009,6 +2010,7 @@ uint32_t XNet::RegisterKey(const KeyId& id, const Key& key) {
      return kWsaNoBuffers;
    }
    state_->keys.emplace(id, key);
@@ -970,7 +970,7 @@ index 930980e7c8..5accdd477a 100644
    if (secure::OnlineKeyId(id)) {
      state_->transport->JoinSession(id, key);
    }
-@@ -2328,6 +2330,7 @@ std::unique_ptr<XNetPort> XNet::Bind(uint16_t port, bool vdp, uint32_t& error) {
+@@ -2399,6 +2401,7 @@ std::unique_ptr<XNetPort> XNet::Bind(uint16_t port, bool vdp, uint32_t& error) {
    }
    auto inbox = std::make_shared<Inbox>();
    state_->ports[{port, vdp}] = inbox;

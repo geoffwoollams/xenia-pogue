@@ -1,5 +1,5 @@
 diff --git a/src/xenia/apu/audio_system.cc b/src/xenia/apu/audio_system.cc
-index 38d86d832d..859615243a 100644
+index dee43c9fae..6a213bfc52 100644
 --- a/src/xenia/apu/audio_system.cc
 +++ b/src/xenia/apu/audio_system.cc
 @@ -120,6 +120,10 @@ void AudioSystem::WorkerThreadMain() {
@@ -14,18 +14,10 @@ index 38d86d832d..859615243a 100644
  
      size_t client_index = kMaximumClientCount;
 diff --git a/src/xenia/apu/sdl/sdl_audio_driver.cc b/src/xenia/apu/sdl/sdl_audio_driver.cc
-index bd989d061e..ffe48f71b6 100644
+index ecf9776be5..5c1ff1f1ae 100644
 --- a/src/xenia/apu/sdl/sdl_audio_driver.cc
 +++ b/src/xenia/apu/sdl/sdl_audio_driver.cc
-@@ -14,6 +14,7 @@
- #include "xenia/apu/apu_flags.h"
- #include "xenia/apu/conversion.h"
- #include "xenia/base/assert.h"
-+#include "xenia/base/clock.h"
- #include "xenia/base/logging.h"
- #include "xenia/base/profiling.h"
- #include "xenia/helper/sdl/sdl_helper.h"
-@@ -143,7 +144,9 @@ void SDLAudioDriver::Shutdown() {
+@@ -145,7 +145,9 @@ void SDLAudioDriver::Shutdown() {
  void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream,
                                   int additional_amount, int total_amount) {
    SCOPE_profile_cpu_f("apu");
@@ -216,10 +208,10 @@ index 7a9185cf46..136a01fd7a 100644
    // Per-CPU dispatch state, each driven by its own host thread. Ready and
    // blocked fibers are intrusive FIFOs linked through
 diff --git a/src/xenia/kernel/kernel_state.cc b/src/xenia/kernel/kernel_state.cc
-index ecd415310a..8447afbb93 100644
+index e804ac8a50..abeb0a5bf8 100644
 --- a/src/xenia/kernel/kernel_state.cc
 +++ b/src/xenia/kernel/kernel_state.cc
-@@ -39,6 +39,7 @@
+@@ -40,6 +40,7 @@
  #include "xenia/kernel/xthread.h"
  #include "xenia/kernel/xtimer.h"
  #include "xenia/ui/imgui_host_notification.h"
@@ -227,7 +219,7 @@ index ecd415310a..8447afbb93 100644
  
  #include "third_party/mbedtls/include/mbedtls/sha1.h"
  
-@@ -92,6 +93,7 @@ KernelState::KernelState(Emulator* emulator)
+@@ -94,6 +95,7 @@ KernelState::KernelState(Emulator* emulator)
  }
  
  KernelState::~KernelState() {
@@ -235,7 +227,7 @@ index ecd415310a..8447afbb93 100644
    // Before anything a timer callback touches goes away.
    XTimer::CancelAll();
  
-@@ -267,6 +269,15 @@ const std::unique_ptr<xam::SpaInfo> KernelState::module_xdbf(
+@@ -270,6 +272,15 @@ const std::unique_ptr<xam::SpaInfo> KernelState::module_xdbf(
    if (XSUCCEEDED(exec_module->GetSection(
            fmt::format("{:08X}", exec_module->title_id()).c_str(),
            &resource_data, &resource_size))) {
@@ -251,7 +243,7 @@ index ecd415310a..8447afbb93 100644
      return std::make_unique<xam::SpaInfo>(std::span<uint8_t>(
          memory()->TranslateVirtual(resource_data), resource_size));
    }
-@@ -998,8 +1009,10 @@ X_RESULT KernelState::ApplyTitleUpdate(
+@@ -1001,8 +1012,10 @@ X_RESULT KernelState::ApplyTitleUpdate(
      }
      emulator_->display_window()->app_context().CallInUIThread([&]() {
        new xe::ui::HostNotificationWindow(
@@ -264,7 +256,7 @@ index ecd415310a..8447afbb93 100644
      });
      return X_STATUS_SUCCESS;
    }
-@@ -1548,8 +1561,6 @@ uint32_t KernelState::CreateKeTimestampBundle() {
+@@ -1577,8 +1590,6 @@ uint32_t KernelState::CreateKeTimestampBundle() {
    // Check again under lock - should have been initialized during boot
    if (ke_timestamp_bundle_ptr_) {
      // Already initialized during InitializeKernelGuestGlobals
@@ -273,7 +265,7 @@ index ecd415310a..8447afbb93 100644
      return ke_timestamp_bundle_ptr_;
    }
  
-@@ -2077,10 +2088,16 @@ void KernelState::InitializeKernelGuestGlobals() {
+@@ -2106,10 +2117,16 @@ void KernelState::InitializeKernelGuestGlobals() {
  
    ke_timestamp_bundle_ptr_ = pKeTimeStampBundle;
  

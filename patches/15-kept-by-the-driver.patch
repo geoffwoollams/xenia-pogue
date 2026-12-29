@@ -14,7 +14,7 @@ index 3fa84fa810..4117133010 100644
    // Sets the frame numbers to capture as frame traces, counted by the swaps
    // before them. Must be called before Initialize.
 diff --git a/src/xenia/gpu/vulkan/vulkan_command_processor.h b/src/xenia/gpu/vulkan/vulkan_command_processor.h
-index 0630e8970b..b2d5bd9813 100644
+index a677de1cba..ff5f01dd80 100644
 --- a/src/xenia/gpu/vulkan/vulkan_command_processor.h
 +++ b/src/xenia/gpu/vulkan/vulkan_command_processor.h
 @@ -181,6 +181,8 @@ class VulkanCommandProcessor final : public CommandProcessor {
@@ -27,10 +27,10 @@ index 0630e8970b..b2d5bd9813 100644
  
    void PollCompletedSubmission() override;
 diff --git a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
-index a3abff97ff..b571f9db2f 100644
+index 8dd7e05763..809bd384db 100644
 --- a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
 +++ b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
-@@ -13,6 +13,9 @@
+@@ -14,6 +14,9 @@
  #include <cstdint>
  #include <cstring>
  #include <set>
@@ -40,8 +40,8 @@ index a3abff97ff..b571f9db2f 100644
  
  #include "third_party/fmt/include/fmt/format.h"
  #include "xenia/base/assert.h"
-@@ -400,6 +403,15 @@ void VulkanPipelineCache::Shutdown() {
-   pipelines_.clear();
+@@ -410,6 +413,15 @@ void VulkanPipelineCache::Shutdown() {
+   texture_state_pipelines_pending_ = 0;
  
    // Destroy the pipeline cache.
 +  if (driver_cache_thread_.joinable()) {
@@ -56,7 +56,7 @@ index a3abff97ff..b571f9db2f 100644
    if (vk_pipeline_cache_ != VK_NULL_HANDLE) {
      dfn.vkDestroyPipelineCache(device, vk_pipeline_cache_, nullptr);
      vk_pipeline_cache_ = VK_NULL_HANDLE;
-@@ -2557,6 +2569,11 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
+@@ -2706,6 +2718,11 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
    VkPipeline pipeline;
    VkResult result = dfn.vkCreateGraphicsPipelines(
        device, vk_pipeline_cache_, 1, &pipeline_create_info, nullptr, &pipeline);
@@ -68,7 +68,7 @@ index a3abff97ff..b571f9db2f 100644
    if (result == VK_SUCCESS && profile) {
      // Driver SPIR-V->ISA compile + link time.
      XELOGI(
-@@ -2706,6 +2723,52 @@ void VulkanPipelineCache::ProcessDeferredDestructions() {
+@@ -2867,6 +2884,52 @@ void VulkanPipelineCache::ProcessDeferredDestructions() {
    }
  }
  
@@ -121,7 +121,7 @@ index a3abff97ff..b571f9db2f 100644
  void VulkanPipelineCache::InitializeShaderStorage(
      const std::filesystem::path& cache_root, uint32_t title_id, bool blocking,
      std::function<void()> completion_callback) {
-@@ -2749,9 +2812,11 @@ void VulkanPipelineCache::InitializeShaderStorage(
+@@ -2910,9 +2973,11 @@ void VulkanPipelineCache::InitializeShaderStorage(
      std::error_code ec;
      std::filesystem::create_directories(shader_storage_local_root, ec);
    }
@@ -133,7 +133,7 @@ index a3abff97ff..b571f9db2f 100644
  
    const ui::vulkan::VulkanDevice* const vulkan_device =
        command_processor_.GetVulkanDevice();
-@@ -2759,20 +2824,18 @@ void VulkanPipelineCache::InitializeShaderStorage(
+@@ -2920,20 +2985,18 @@ void VulkanPipelineCache::InitializeShaderStorage(
    const VkDevice device = vulkan_device->device();
  
    // Try to load existing VkPipelineCache data.
@@ -164,7 +164,7 @@ index a3abff97ff..b571f9db2f 100644
    }
  
    // Recreate the VkPipelineCache with the loaded data.
-@@ -2797,6 +2860,10 @@ void VulkanPipelineCache::InitializeShaderStorage(
+@@ -2958,6 +3021,10 @@ void VulkanPipelineCache::InitializeShaderStorage(
      dfn.vkCreatePipelineCache(device, &pipeline_cache_create_info, nullptr,
                                &vk_pipeline_cache_);
    }
@@ -173,9 +173,9 @@ index a3abff97ff..b571f9db2f 100644
 +    driver_cache_thread_ = std::thread([this] { DriverCacheThread(); });
 +  }
  
-   if (ReplayStoredPipelines(
-           pipeline_stored_descriptions,
-@@ -2942,32 +3009,80 @@ const char* VulkanPipelineCache::QueueStoredPipeline(
+   // Draws may be waiting for the pipelines, but not for the copies.
+   std::stable_partition(
+@@ -3134,32 +3201,80 @@ const char* VulkanPipelineCache::QueueStoredPipeline(
    return nullptr;
  }
  
@@ -280,10 +280,10 @@ index a3abff97ff..b571f9db2f 100644
    // Shut down the storage writer (closes files, stops write thread).
    storage_writer_.ShutdownShaderStorage();
 diff --git a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h
-index a0a97c894b..a55ab9bd3d 100644
+index 5f6a8950c1..e3da6ddaff 100644
 --- a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h
 +++ b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h
-@@ -17,10 +17,12 @@
+@@ -18,10 +18,12 @@
  #include <cstring>
  #include <deque>
  #include <filesystem>
@@ -296,7 +296,7 @@ index a0a97c894b..a55ab9bd3d 100644
  #include <unordered_map>
  #include <utility>
  #include <vector>
-@@ -159,6 +161,9 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
+@@ -182,6 +184,9 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
        const std::filesystem::path& cache_root, uint32_t title_id, bool blocking,
        std::function<void()> completion_callback = nullptr);
    void ShutdownShaderStorage();
@@ -306,7 +306,7 @@ index a0a97c894b..a55ab9bd3d 100644
  
    void EndSubmission();
    size_t pipeline_count() const { return pipelines_.size(); }
-@@ -661,8 +666,21 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
+@@ -724,8 +729,21 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
    // index).
    ShaderStorageWriter<PipelineStoredDescription> storage_writer_;
  

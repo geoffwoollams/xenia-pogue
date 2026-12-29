@@ -169,7 +169,9 @@ std::string EncodeSignal(const Signal& signal) {
 
 std::optional<Signal> DecodeSignal(std::span<const uint8_t> json) {
   rapidjson::Document document;
-  document.Parse(reinterpret_cast<const char*>(json.data()), json.size());
+  // Iterative, as nesting too deep would overflow the stack otherwise.
+  document.Parse<rapidjson::kParseIterativeFlag>(
+      reinterpret_cast<const char*>(json.data()), json.size());
   if (document.HasParseError() || !document.IsObject()) {
     return std::nullopt;
   }
@@ -681,10 +683,9 @@ LiveRoom::LiveRoom(nostr::RelayPool& relays, std::span<const uint8_t> secret,
   filter.since = Now() - kFreshSeconds;
   State* state = state_.get();
   state->subscription = relays.Subscribe(
-      {filter}, {[state](const nostr::Event& event) {
-                   state->Post([state, event] { state->Received(event); });
-                 },
-                 {}});
+      {filter}, {.event = [state](const nostr::Event& event) {
+        state->Post([state, event] { state->Received(event); });
+      }});
   state->thread = std::thread([state] { state->Run(); });
 }
 

@@ -9,6 +9,7 @@
 
 #include "xenia/gpu/vulkan/vulkan_pipeline_cache.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -107,6 +108,7 @@ std::unique_ptr<SpirvShaderTranslator> VulkanPipelineCache::CreateTranslator()
   SpirvShaderTranslator::Features features(vulkan_device);
   features.fetch_2d_as_3d = true;
   features.image_fetch = true;
+  features.texture_state_specialization = true;
   return std::make_unique<SpirvShaderTranslator>(
       features, render_target_cache_.msaa_2x_attachments_supported(),
       render_target_cache_.msaa_2x_no_attachments_supported(),
@@ -398,6 +400,14 @@ void VulkanPipelineCache::Shutdown() {
     }
   }
   pipelines_.clear();
+  for (const TextureStatePipeline& texture_state_pipeline :
+       texture_state_pipelines_) {
+    if (texture_state_pipeline.pipeline != VK_NULL_HANDLE) {
+      dfn.vkDestroyPipeline(device, texture_state_pipeline.pipeline, nullptr);
+    }
+  }
+  texture_state_pipelines_.clear();
+  texture_state_pipelines_pending_ = 0;
 
   // Destroy the pipeline cache.
   if (vk_pipeline_cache_ != VK_NULL_HANDLE) {
@@ -512,11 +522,64 @@ SpirvShaderTranslator::Modification
 VulkanPipelineCache::GetCurrentPixelShaderModification(
     const Shader& shader, uint32_t interpolator_mask, uint32_t param_gen_pos,
     reg::RB_DEPTHCONTROL normalized_depth_control,
-    uint32_t normalized_color_mask, bool apply_polygon_offset_in_shader) const {
+    uint32_t normalized_color_mask, bool apply_polygon_offset_in_shader,
+    const PrimitiveProcessor::ProcessingResult& primitive_processing_result)
+    const {
   return SpirvShaderTranslator::Modification(
       guest_shader_cache_.GetPixelShaderModification(
           shader, interpolator_mask, param_gen_pos, normalized_depth_control,
-          normalized_color_mask, apply_polygon_offset_in_shader));
+          normalized_color_mask, apply_polygon_offset_in_shader,
+          GetCurrentGeometryShader(primitive_processing_result,
+                                   normalized_depth_control,
+                                   normalized_color_mask)));
+}
+
+PipelineGeometryShader VulkanPipelineCache::GetCurrentGeometryShader(
+    const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
+    reg::RB_DEPTHCONTROL normalized_depth_control,
+    uint32_t normalized_color_mask) const {
+  if (primitive_processing_result.IsTessellated()) {
+    return PipelineGeometryShader::kNone;
+  }
+  bool scaled_with_geometry_shaders =
+      command_processor_.GetVulkanDevice()->properties().geometryShader &&
+      (render_target_cache_.GetDrawScaleX() > 1 ||
+       render_target_cache_.GetDrawScaleY() > 1);
+  switch (primitive_processing_result.host_primitive_type) {
+    case xenos::PrimitiveType::kPointList:
+      return PipelineGeometryShader::kPointList;
+    case xenos::PrimitiveType::kLineList:
+    case xenos::PrimitiveType::kLineStrip:
+      // Host lines are 1 host pixel wide, expand them to 1 guest pixel when
+      // the draw is resolution-scaled. Without geometry shaders, lines stay
+      // thin rather than being dropped.
+      return scaled_with_geometry_shaders ? PipelineGeometryShader::kLineList
+                                          : PipelineGeometryShader::kNone;
+    case xenos::PrimitiveType::kTriangleList:
+    case xenos::PrimitiveType::kTriangleFan:
+    case xenos::PrimitiveType::kTriangleStrip:
+      // Full-screen passes cover whole guest pixels with resolution scaling,
+      // like rectangle lists.
+      return scaled_with_geometry_shaders &&
+                     primitive_processing_result.MayBeScreenPass(
+                         draw_util::IsOpaqueColorOnlyDraw(
+                             register_file_, normalized_depth_control,
+                             normalized_color_mask))
+                 ? PipelineGeometryShader::kSnappedTriangles
+                 : PipelineGeometryShader::kNone;
+    case xenos::PrimitiveType::kRectangleList:
+      // Only use geometry shader if not using the fallback AsTriangleStrip
+      // vertex shader type (which is used when geometry shaders aren't
+      // supported).
+      return primitive_processing_result.host_vertex_shader_type !=
+                     Shader::HostVertexShaderType::kRectangleListAsTriangleStrip
+                 ? PipelineGeometryShader::kRectangleList
+                 : PipelineGeometryShader::kNone;
+    case xenos::PrimitiveType::kQuadList:
+      return PipelineGeometryShader::kQuadList;
+    default:
+      return PipelineGeometryShader::kNone;
+  }
 }
 
 bool VulkanPipelineCache::EnsureShadersTranslated(
@@ -682,12 +745,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
       }
     }
 
-    pipeline_storage_file_flush_needed_ = true;
-    PipelineStoredDescription stored_description;
-    stored_description.description_hash = description.GetHash();
-    std::memcpy(&stored_description.description, &description,
-                sizeof(description));
-    storage_writer_.QueuePipelineWrite(stored_description);
+    StorePipelineDescription(description, {});
   }
 
   // Get tessellation shaders if needed.
@@ -790,6 +848,8 @@ bool VulkanPipelineCache::ConfigurePipeline(
         tessellation_control_shader;
     creation_arguments.render_pass = render_pass;
     creation_arguments.render_pass_key = render_pass_key;
+    pipeline_pair.second.creation_arguments =
+        std::make_shared<const PipelineCreationArguments>(creation_arguments);
     pipeline_pair.second.creation_pending.store(true,
                                                 std::memory_order_relaxed);
     pipeline_pair.second.creation_sequence.store(
@@ -822,6 +882,8 @@ bool VulkanPipelineCache::ConfigurePipeline(
         tessellation_control_shader;
     creation_arguments.render_pass = render_pass;
     creation_arguments.render_pass_key = render_pass_key;
+    pipeline_pair.second.creation_arguments =
+        std::make_shared<const PipelineCreationArguments>(creation_arguments);
     if (async_plan.late_bind) {
       // Created on a creation thread while the submission is recorded, which
       // waits for it in the end.
@@ -844,6 +906,93 @@ bool VulkanPipelineCache::ConfigurePipeline(
   return true;
 }
 
+void VulkanPipelineCache::StorePipelineDescription(
+    const PipelineDescription& description,
+    const SpirvShaderTranslator::TextureStateSpecialization& texture_state) {
+  if (!storage_writer_.is_active()) {
+    return;
+  }
+  PipelineStoredDescription stored_description;
+  stored_description.description = description;
+  stored_description.texture_state = texture_state;
+  stored_description.description_hash =
+      GetStoredDescriptionHash(stored_description);
+  storage_writer_.QueuePipelineWrite(stored_description);
+  pipeline_storage_file_flush_needed_ = true;
+}
+
+VulkanPipelineCache::PipelineCreationArguments
+VulkanPipelineCache::AddTextureStatePipeline(
+    Pipeline& pipeline,
+    const SpirvShaderTranslator::TextureStateSpecialization& texture_state) {
+  TextureStatePipeline& texture_state_pipeline =
+      texture_state_pipelines_.emplace_back();
+  texture_state_pipeline.texture_state = texture_state;
+  texture_state_pipeline.next = pipeline.texture_state_pipelines;
+  pipeline.texture_state_pipelines = &texture_state_pipeline;
+  texture_state_pipelines_pending_.fetch_add(1, std::memory_order_relaxed);
+  PipelineCreationArguments creation_arguments = *pipeline.creation_arguments;
+  creation_arguments.texture_state_pipeline = &texture_state_pipeline;
+  return creation_arguments;
+}
+
+VkPipeline VulkanPipelineCache::GetTextureStatePipeline(
+    Pipeline& pipeline, const TextureCache& texture_cache) {
+  const PipelineCreationArguments& pipeline_arguments =
+      *pipeline.creation_arguments;
+  if (!pipeline_arguments.pixel_shader) {
+    return VK_NULL_HANDLE;
+  }
+  uint32_t textures_remaining = static_cast<const VulkanShader&>(
+                                    pipeline_arguments.pixel_shader->shader())
+                                    .GetUsedTextureMaskAfterTranslation();
+  if (!textures_remaining) {
+    return VK_NULL_HANDLE;
+  }
+
+  SpirvShaderTranslator::TextureStateSpecialization texture_state = {};
+  texture_state.enabled = VK_TRUE;
+  uint32_t texture_index;
+  while (xe::bit_scan_forward(textures_remaining, &texture_index)) {
+    textures_remaining &= ~(UINT32_C(1) << texture_index);
+    texture_state.texture_swizzled_signs[texture_index >> 2] |=
+        uint32_t(texture_cache.GetActiveTextureSwizzledSigns(texture_index))
+        << (8 * (texture_index & 3));
+    texture_state.texture_integer_scale_bits[texture_index] =
+        texture_cache.GetActiveIntegerScaleBits(texture_index);
+  }
+  for (const TextureStatePipeline* texture_state_pipeline =
+           pipeline.texture_state_pipelines;
+       texture_state_pipeline;
+       texture_state_pipeline = texture_state_pipeline->next) {
+    if (!std::memcmp(&texture_state_pipeline->texture_state, &texture_state,
+                     sizeof(texture_state))) {
+      return texture_state_pipeline->pipeline.load(std::memory_order_acquire);
+    }
+  }
+
+  if (cvars::async_shader_compilation &&
+      (texture_state_pipelines_pending_.load(std::memory_order_relaxed) >=
+           kMaxPendingTextureStatePipelines ||
+       !creation_queue_.has_threads() || IsStorageWarmUpRunning())) {
+    return VK_NULL_HANDLE;
+  }
+  const PipelineCreationArguments creation_arguments =
+      AddTextureStatePipeline(pipeline, texture_state);
+  StorePipelineDescription(pipeline_arguments.pipeline->first, texture_state);
+  if (!cvars::async_shader_compilation) {
+    StoreCreatedPipeline(
+        creation_arguments,
+        CreateQueuedPipeline(creation_arguments,
+                             &guest_shader_cache_.translator()),
+        false);
+    return creation_arguments.texture_state_pipeline->pipeline.load(
+        std::memory_order_acquire);
+  }
+  creation_queue_.PushUnordered(creation_arguments);
+  return VK_NULL_HANDLE;
+}
+
 void VulkanPipelineCache::EndSubmission() {
   // The submission binds them once its commands are executed. They're stored
   // in the order the game drew them, so this waits for everything queued
@@ -855,7 +1004,7 @@ void VulkanPipelineCache::EndSubmission() {
       if (pipeline->creation_pending.load(std::memory_order_acquire)) {
         creation_queue_.AwaitStored(
             [pipeline](const PipelineCreationArguments& request) {
-              return &request.pipeline->second == pipeline;
+              return request.IsFor(pipeline);
             },
             &guest_shader_cache_.translator());
         ++awaited_count;
@@ -889,7 +1038,7 @@ void VulkanPipelineCache::EndSubmission() {
 void VulkanPipelineCache::ExpeditePipeline(Pipeline* pipeline) {
   creation_queue_.Expedite(
       [pipeline](const PipelineCreationArguments& request) {
-        return &request.pipeline->second == pipeline;
+        return request.IsFor(pipeline);
       },
       &guest_shader_cache_.translator());
 }
@@ -915,7 +1064,7 @@ bool VulkanPipelineCache::PrepareLateBoundPipeline(
   pipeline->late_bound.store(true, std::memory_order_release);
   creation_queue_.Prioritize(
       [pipeline](const PipelineCreationArguments& request) {
-        return &request.pipeline->second == pipeline;
+        return request.IsFor(pipeline);
       });
   return true;
 }
@@ -1287,7 +1436,9 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
 
   // TODO(Triang3l): Implement primitive types currently using geometry shaders
   // without them.
-  PipelineGeometryShader geometry_shader = PipelineGeometryShader::kNone;
+  PipelineGeometryShader geometry_shader =
+      GetCurrentGeometryShader(primitive_processing_result,
+                               normalized_depth_control, normalized_color_mask);
   PipelinePrimitiveTopology primitive_topology;
 
   // Handle tessellated and non-tessellated draws separately.
@@ -1335,19 +1486,10 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
     // Non-tessellated draw.
     switch (primitive_processing_result.host_primitive_type) {
       case xenos::PrimitiveType::kPointList:
-        geometry_shader = PipelineGeometryShader::kPointList;
         primitive_topology = PipelinePrimitiveTopology::kPointList;
         break;
       case xenos::PrimitiveType::kLineList:
       case xenos::PrimitiveType::kLineStrip:
-        // Host lines are 1 host pixel wide, expand them to 1 guest pixel when
-        // the draw is resolution-scaled. Without geometry shaders, lines stay
-        // thin rather than being dropped.
-        if (device_properties.geometryShader &&
-            (render_target_cache_.GetDrawScaleX() > 1 ||
-             render_target_cache_.GetDrawScaleY() > 1)) {
-          geometry_shader = PipelineGeometryShader::kLineList;
-        }
         primitive_topology = primitive_processing_result.host_primitive_type ==
                                      xenos::PrimitiveType::kLineList
                                  ? PipelinePrimitiveTopology::kLineList
@@ -1369,29 +1511,11 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
             primitive_topology = PipelinePrimitiveTopology::kTriangleStrip;
             break;
         }
-        // Full-screen passes cover whole guest pixels with resolution
-        // scaling, like rectangle lists.
-        if (device_properties.geometryShader &&
-            (render_target_cache_.GetDrawScaleX() > 1 ||
-             render_target_cache_.GetDrawScaleY() > 1) &&
-            primitive_processing_result.MayBeScreenPass(
-                draw_util::IsOpaqueColorOnlyDraw(regs, normalized_depth_control,
-                                                 normalized_color_mask))) {
-          geometry_shader = PipelineGeometryShader::kSnappedTriangles;
-        }
         break;
       case xenos::PrimitiveType::kRectangleList:
-        // Only use geometry shader if not using the fallback AsTriangleStrip
-        // vertex shader type (which is used when geometry shaders aren't
-        // supported).
-        if (primitive_processing_result.host_vertex_shader_type !=
-            Shader::HostVertexShaderType::kRectangleListAsTriangleStrip) {
-          geometry_shader = PipelineGeometryShader::kRectangleList;
-        }
         primitive_topology = PipelinePrimitiveTopology::kTriangleList;
         break;
       case xenos::PrimitiveType::kQuadList:
-        geometry_shader = PipelineGeometryShader::kQuadList;
         primitive_topology = PipelinePrimitiveTopology::kLineListWithAdjacency;
         break;
       default:
@@ -1709,6 +1833,7 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
           bool(key.discard_band_cull_distances), bool(key.has_vertex_kill_and),
           bool(key.has_point_size), bool(key.has_point_coordinates),
           bool(key.precise_interpolation), bool(key.flat_interpolator_copies),
+          key.bounds_interpolator ? key.bounds_interpolator - 1 : UINT32_MAX,
           spirv_version_, denorm_flush_to_zero_float32_,
           signed_zero_inf_nan_preserve_float32_, rounding_mode_rte_float32_);
 
@@ -1832,7 +1957,8 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
       std::memory_order_acquire);
   bool creating_placeholder = fragment_shader_override != VK_NULL_HANDLE;
 
-  if (existing_pipeline != VK_NULL_HANDLE) {
+  if (existing_pipeline != VK_NULL_HANDLE &&
+      !creation_arguments.texture_state_pipeline) {
     if (!is_placeholder || creating_placeholder) {
       // Already have a real pipeline, or trying to create another placeholder.
       return true;
@@ -1976,6 +2102,29 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
   shader_stage_fragment.module = VK_NULL_HANDLE;
   shader_stage_fragment.pName = "main";
   shader_stage_fragment.pSpecializationInfo = nullptr;
+  // The dwords of the texture state, with their indices as the constant IDs.
+  std::array<VkSpecializationMapEntry,
+             sizeof(SpirvShaderTranslator::TextureStateSpecialization) /
+                 sizeof(uint32_t)>
+      texture_state_specialization_entries;
+  VkSpecializationInfo texture_state_specialization;
+  if (creation_arguments.texture_state_pipeline) {
+    for (uint32_t i = 0; i < texture_state_specialization_entries.size(); ++i) {
+      VkSpecializationMapEntry& entry = texture_state_specialization_entries[i];
+      entry.constantID = i;
+      entry.offset = uint32_t(sizeof(uint32_t) * i);
+      entry.size = sizeof(uint32_t);
+    }
+    texture_state_specialization.mapEntryCount =
+        uint32_t(texture_state_specialization_entries.size());
+    texture_state_specialization.pMapEntries =
+        texture_state_specialization_entries.data();
+    texture_state_specialization.dataSize =
+        sizeof(creation_arguments.texture_state_pipeline->texture_state);
+    texture_state_specialization.pData =
+        &creation_arguments.texture_state_pipeline->texture_state;
+    shader_stage_fragment.pSpecializationInfo = &texture_state_specialization;
+  }
   // Whether the fragment shader converts the depth to float24 per sample.
   bool fragment_float24_depth_per_sample = false;
   if (fragment_shader_override != VK_NULL_HANDLE) {
@@ -2601,6 +2750,18 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
 void VulkanPipelineCache::StoreCreatedPipeline(
     const PipelineCreationArguments& creation_arguments, VkPipeline pipeline,
     bool creating_placeholder) {
+  if (creation_arguments.texture_state_pipeline) {
+    // Draws keep using the pipeline it's a copy of if it couldn't be created.
+    if (pipeline != VK_NULL_HANDLE) {
+      creation_arguments.texture_state_pipeline->pipeline.store(
+          pipeline, std::memory_order_release);
+      XELOGI("Texture state pipeline created for VS {:016X}, PS {:016X}",
+             creation_arguments.vertex_shader->shader().ucode_data_hash(),
+             creation_arguments.pixel_shader->shader().ucode_data_hash());
+    }
+    texture_state_pipelines_pending_.fetch_sub(1, std::memory_order_relaxed);
+    return;
+  }
   if (pipeline == VK_NULL_HANDLE) {
     // Nothing else will be created for this entry, so say what it is left as.
     // Clearing the flag also stops it reporting as "waiting for real" forever,
@@ -2798,6 +2959,12 @@ void VulkanPipelineCache::InitializeShaderStorage(
                               &vk_pipeline_cache_);
   }
 
+  // Draws may be waiting for the pipelines, but not for the copies.
+  std::stable_partition(
+      pipeline_stored_descriptions.begin(), pipeline_stored_descriptions.end(),
+      [](const PipelineStoredDescription& pipeline_stored_description) {
+        return !pipeline_stored_description.texture_state.enabled;
+      });
   if (ReplayStoredPipelines(
           pipeline_stored_descriptions,
           [this](const PipelineStoredDescription& pipeline_stored_description) {
@@ -2823,8 +2990,31 @@ const char* VulkanPipelineCache::QueueStoredPipeline(
     return "requirements not met";
   }
 
+  auto existing_pipeline_it = pipelines_.find(pipeline_description);
+
+  const SpirvShaderTranslator::TextureStateSpecialization& texture_state =
+      pipeline_stored_description.texture_state;
+  if (texture_state.enabled) {
+    if (existing_pipeline_it == pipelines_.end()) {
+      return "copies without their pipeline";
+    }
+    Pipeline& pipeline = existing_pipeline_it->second;
+    for (const TextureStatePipeline* texture_state_pipeline =
+             pipeline.texture_state_pipelines;
+         texture_state_pipeline;
+         texture_state_pipeline = texture_state_pipeline->next) {
+      if (!std::memcmp(&texture_state_pipeline->texture_state, &texture_state,
+                       sizeof(texture_state))) {
+        return "already exist";
+      }
+    }
+    creation_queue_.PushUnordered(
+        AddTextureStatePipeline(pipeline, texture_state));
+    return nullptr;
+  }
+
   // Skip already known pipelines.
-  if (pipelines_.find(pipeline_description) != pipelines_.end()) {
+  if (existing_pipeline_it != pipelines_.end()) {
     return "already exist";
   }
 
@@ -2936,6 +3126,8 @@ const char* VulkanPipelineCache::QueueStoredPipeline(
   creation_arguments.tessellation_control_shader = tessellation_control_shader;
   creation_arguments.render_pass = render_pass;
   creation_arguments.render_pass_key = pipeline_description.render_pass_key;
+  pipeline_pair.second.creation_arguments =
+      std::make_shared<const PipelineCreationArguments>(creation_arguments);
   // Nothing is drawing these yet, so they publish as they are built.
   pipeline_pair.second.creation_pending.store(true, std::memory_order_relaxed);
   creation_queue_.PushUnordered(creation_arguments);

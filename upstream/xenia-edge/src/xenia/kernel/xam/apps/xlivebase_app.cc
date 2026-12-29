@@ -31,6 +31,8 @@
 #include "xenia/base/string.h"
 #include "xenia/base/utf8.h"
 #include "xenia/emulator.h"
+#include "xenia/kernel/user_module.h"
+#include "xenia/kernel/util/xex2_info.h"
 #include "xenia/kernel/xam/live_friends.h"
 #include "xenia/kernel/xam/live_storage.h"
 #include "xenia/kernel/xam/live_storage_downloads.h"
@@ -44,11 +46,13 @@
 #include "xenia/kernel/xthread.h"
 #include "xenia/net/live_directory.h"
 #include "xenia/net/title_servers/query_search.h"
+#include "xenia/vfs/xex_metadata.h"
 
 #include "embedded_bundle_xstorage.h"
 
 #include <asio.hpp>
 
+DECLARE_bool(network_ignore_xstorage_version);
 DECLARE_bool(network_live_local_only);
 
 struct XONLINE_SERVICE_INFO {
@@ -156,7 +160,7 @@ static void ResolveUsers(std::vector<FindUser>& users,
   }
 }
 
-// The users of this console signed in to Live and everyone seen on the LAN.
+// The users of this console signed in to Live and everyone heard from others.
 static std::vector<LiveUser> LocalUsers(KernelState* kernel_state) {
   std::vector<LiveUser> users;
   auto* xam = kernel_state->xam_state();
@@ -165,7 +169,7 @@ static std::vector<LiveUser> LocalUsers(KernelState* kernel_state) {
       users.emplace_back(xuid, xam->GetUserProfile(i)->name());
     }
   }
-  for (const auto& entry : kernel_state->emulator()->live_friends()->List(
+  for (const auto& entry : kernel_state->emulator()->live_friends()->Everyone(
            kernel_state->title_id())) {
     users.emplace_back(entry.xuid, entry.gamertag);
   }
@@ -567,6 +571,31 @@ static bool CanDownload(KernelState* kernel_state) {
          kernel_state->emulator()->downloader();
 }
 
+// The version of the running title, or nullopt if it isn't |title_id|.
+static std::optional<uint32_t> RunningVersion(KernelState* kernel_state,
+                                              uint32_t title_id) {
+  const auto module = kernel_state->GetExecutableModule();
+  xex2_opt_execution_info* execution = nullptr;
+  if (module) {
+    module->GetOptHeader(XEX_HEADER_EXECUTION_INFO, &execution);
+  }
+  if (!execution || execution->title_id != title_id) {
+    return std::nullopt;
+  }
+  return execution->version().value;
+}
+
+// Whether the running title may be too old to read the files Live had for it.
+static bool TooOldForLiveFiles(KernelState* kernel_state, uint32_t title_id) {
+  const auto version = RunningVersion(kernel_state, title_id);
+  return version && LiveIndex().NeedsUpdate(title_id, *version);
+}
+
+static bool SkipsLiveFiles(KernelState* kernel_state, uint32_t title_id) {
+  return !cvars::network_ignore_xstorage_version &&
+         TooOldForLiveFiles(kernel_state, title_id);
+}
+
 // The shared files of title |title_id| Xenia keeps.
 static std::vector<xam::TitleFile> KeptTitleFiles(KernelState* kernel_state,
                                                   uint32_t title_id) {
@@ -626,6 +655,42 @@ static X_HRESULT ReadStorageTask(KernelState* kernel_state, uint32_t task_ptr,
   return X_E_SUCCESS;
 }
 
+void XLiveBaseApp::ReportNewerLiveFiles(uint32_t title_id) {
+  if (newer_live_files_reported_.exchange(true)) {
+    return;
+  }
+  const bool skipped = !cvars::network_ignore_xstorage_version;
+  const auto running = RunningVersion(kernel_state_, title_id);
+  XELOGW("XStorage: {} the files Live had for {:08X} {}, but this is {}. {}",
+         skipped ? "skipping" : "using", title_id,
+         vfs::XexVersion::FromValue(LiveIndex().Version(title_id)).ToString(),
+         vfs::XexVersion::FromValue(running.value_or(0)).ToString(),
+         skipped ? "Install a newer title update to use them, or turn on "
+                   "network_ignore_xstorage_version."
+                 : "If the title crashes, install a newer title update or turn "
+                   "off network_ignore_xstorage_version.");
+  ShowLiveToast(kernel_state_,
+                skipped ? "Online files skipped, they need a newer title update"
+                        : "Online files are from a newer version, may crash");
+}
+
+bool XLiveBaseApp::SkipsLiveFile(std::string_view server_path,
+                                 const std::filesystem::path& path) {
+  const auto title = xam::ParseTitlePath(server_path);
+  const auto* live =
+      title ? LiveIndex().Find(title->title_id, title->name) : nullptr;
+  if (!live || !TooOldForLiveFiles(kernel_state_, title->title_id)) {
+    return false;
+  }
+  // Other files the user or title put there are still used.
+  if (xe::filesystem::GetInfo(path) ? !xam::HasLiveContents(*live, path)
+                                    : !CanDownload(kernel_state_)) {
+    return false;
+  }
+  ReportNewerLiveFiles(title->title_id);
+  return !cvars::network_ignore_xstorage_version;
+}
+
 X_HRESULT XLiveBaseApp::XStorageDownloadToMemory(uint32_t task_ptr) {
   StorageTask storage;
   if (const X_HRESULT error =
@@ -642,7 +707,8 @@ X_HRESULT XLiveBaseApp::XStorageDownloadToMemory(uint32_t task_ptr) {
   }
   const auto path = StorageFolder(kernel_state_) / storage.file.path;
   const auto info = xe::filesystem::GetInfo(path);
-  if (!info || info->type != xe::filesystem::FileInfo::Type::kFile) {
+  if (SkipsLiveFile(storage.path, path) || !info ||
+      info->type != xe::filesystem::FileInfo::Type::kFile) {
     XELOGI("XStorageDownloadToMemory: no {}", storage.path);
     return kStorageFileNotFound;
   }
@@ -678,7 +744,8 @@ std::optional<X_HRESULT> XLiveBaseApp::StartStorageDownload(
   const auto* live =
       title ? LiveIndex().Find(title->title_id, title->name) : nullptr;
   auto path = StorageFolder(kernel_state_) / storage.file.path;
-  if (!live || !xam::NeedsDownload(*live, path)) {
+  if (!live || SkipsLiveFiles(kernel_state_, title->title_id) ||
+      !xam::NeedsDownload(*live, path)) {
     return std::nullopt;
   }
   auto finish = [this, task_ptr] {
@@ -743,15 +810,41 @@ X_HRESULT XLiveBaseApp::XStorageEnumerate(uint32_t task_ptr) {
   const auto title = xam::ParseTitlePath(path);
   std::vector<xam::TitleFile> files;
   if (title && LiveConnected(kernel_state_)) {
-    files = xam::MergeTitleFiles(
-        CanDownload(kernel_state_) ? LiveIndex().List(title->title_id)
-                                   : std::span<const xam::TitleFile>(),
-        KeptTitleFiles(kernel_state_, title->title_id));
+    const uint32_t title_id = title->title_id;
+    std::vector<xam::TitleFile> live;
+    if (CanDownload(kernel_state_)) {
+      const auto listed = LiveIndex().List(title_id);
+      live.assign(listed.begin(), listed.end());
+    }
+    auto kept = KeptTitleFiles(kernel_state_, title_id);
     xe::filesystem::WildcardEngine pattern;
     pattern.SetRule(title->name);
-    std::erase_if(files, [&pattern](const xam::TitleFile& file) {
+    const auto unlisted = [&pattern](const xam::TitleFile& file) {
       return !pattern.Match(file.name);
-    });
+    };
+    std::erase_if(live, unlisted);
+    std::erase_if(kept, unlisted);
+    if (SkipsLiveFiles(kernel_state_, title_id)) {
+      const auto folder =
+          StorageFolder(kernel_state_) / xam::TitleFolder(title_id);
+      const size_t erased =
+          std::erase_if(kept, [&](const xam::TitleFile& file) {
+            const auto* same = LiveIndex().Find(title_id, file.name);
+            return same &&
+                   xam::HasLiveContents(*same, folder / xe::to_path(file.name));
+          });
+      const bool replaced =
+          std::ranges::all_of(live, [&kept](const xam::TitleFile& file) {
+            return std::ranges::any_of(kept, [&](const xam::TitleFile& other) {
+              return xe::utf8::equal_case(file.name, other.name);
+            });
+          });
+      live.clear();
+      if (erased || !replaced) {
+        ReportNewerLiveFiles(title_id);
+      }
+    }
+    files = xam::MergeTitleFiles(live, kept);
   }
   XELOGI("XStorageEnumerate: {}, {} files", path, files.size());
   return xam::WriteTitleFiles(
@@ -825,7 +918,7 @@ X_HRESULT XLiveBaseApp::XOnlineQuerySearch(uint32_t task_ptr) {
     return X_E_INVALIDARG;
   }
   std::vector<uint32_t> servers;
-  for (const ListedTitleServer& server : ListTitleServers()) {
+  for (const ListedTitleServer& server : ListTitleServers(kernel_state_)) {
     servers.push_back(server.address);
   }
   if (!net::title_servers::WriteQueryResults(
@@ -879,7 +972,8 @@ X_HRESULT XLiveBaseApp::XInviteSend(uint32_t task_ptr) {
 }
 
 // Live finds users among everyone it knows, which here is this console's
-// users, the LAN's and the hosts of the Live sessions a search finds.
+// users, everyone heard from others and the hosts of the Live sessions a
+// search finds.
 X_HRESULT XLiveBaseApp::XUserFindUsers(uint32_t task_ptr,
                                        uint32_t overlapped_ptr) {
   auto task = memory_->TranslateVirtual(task_ptr);
@@ -1132,7 +1226,7 @@ X_HRESULT XLiveBaseApp::XPresenceCreateEnumerator(uint32_t args_ptr) {
   if (XFAILED(result)) {
     return result;
   }
-  // Everyone on the LAN is a friend, so their presence is known.
+  // Known for friends and whoever shares an internet session.
   const auto* friends = kernel_state_->emulator()->live_friends();
   for (uint32_t i = starting_index; i < count; ++i) {
     LiveFriend entry;

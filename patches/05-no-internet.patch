@@ -36,17 +36,17 @@ index 59d5bc0f9b..e209d513d7 100644
             xe::strip_pii(xe::path_to_utf8(new_disc_path)));
  
 diff --git a/src/xenia/kernel/xam/xam_module.cc b/src/xenia/kernel/xam/xam_module.cc
-index 55b19cee84..b244c0624c 100644
+index 3af5e03a93..d7f65c7171 100644
 --- a/src/xenia/kernel/xam/xam_module.cc
 +++ b/src/xenia/kernel/xam/xam_module.cc
-@@ -86,22 +86,10 @@ std::shared_ptr<net::XNet> XamModule::xnet() {
+@@ -87,22 +87,10 @@ std::shared_ptr<net::XNet> XamModule::xnet() {
        xnet_ = CreateXNet(kernel_state_, system_link_port_);
        if (xnet_) {
          online = xnet_->SetOnline(LiveProfileSignedIn(kernel_state_));
 -        net::LivePresence::Handlers handlers;
--        handlers.presence = [this](const net::presence::User& user,
--                                   bool online) {
--          UpdateFriend(kernel_state_, live_users_, user, online);
+-        handlers.presence = [this](const net::presence::User& user, bool online,
+-                                   bool on_lan) {
+-          UpdateFriend(kernel_state_, live_users_, user, online, on_lan);
 -        };
 -        handlers.invite = [this](const net::presence::Invite& invite) {
 -          ReceiveFriendInvite(kernel_state_, invite);
@@ -65,7 +65,7 @@ index 55b19cee84..b244c0624c 100644
          started = true;
        }
 diff --git a/src/xenia/kernel/xam/xam_net.cc b/src/xenia/kernel/xam/xam_net.cc
-index 9473437c2c..d62a3fc0ea 100644
+index 59e93dd2e0..01ae28a3ec 100644
 --- a/src/xenia/kernel/xam/xam_net.cc
 +++ b/src/xenia/kernel/xam/xam_net.cc
 @@ -508,18 +508,19 @@ dword_result_t NetDll_WSASendTo_entry(
@@ -517,19 +517,21 @@ index 3e8c6beef9..574cd79796 100644
          })) {
        kernel_state()->xam_state()->is_xam_dialog_present_.store(true);
 diff --git a/src/xenia/kernel/xam/xam_xnet.cc b/src/xenia/kernel/xam/xam_xnet.cc
-index dea185f0f4..98361446de 100644
+index 2c447cb0b2..02f71bad26 100644
 --- a/src/xenia/kernel/xam/xam_xnet.cc
 +++ b/src/xenia/kernel/xam/xam_xnet.cc
-@@ -40,8 +40,6 @@
+@@ -46,10 +46,7 @@
  #include "xenia/kernel/xthread.h"
  #include "xenia/memory.h"
  #include "xenia/net/host_interfaces.h"
 -#include "xenia/net/internet_transport.h"
 -#include "xenia/net/nostr/relay_pool.h"
  #include "xenia/net/packet_transport.h"
+-#include "xenia/net/title_servers/title_servers.h"
+ #include "xenia/net/xnet_secure.h"
  
  DEFINE_string(network_transport, "tunnel",
-@@ -82,45 +80,12 @@ DEFINE_string(network_tunnel_address, "255.255.255.255",
+@@ -90,7 +87,7 @@ DEFINE_string(network_tunnel_address, "255.255.255.255",
                "Where the network tunnel sends: the LAN broadcast address "
                "or the IPv4 address of one other instance.",
                "Network");
@@ -538,8 +540,11 @@ index dea185f0f4..98361446de 100644
              "Keeps Live sessions on the local network. They aren't listed on "
              "the Nostr relays, searches don't look there and players over "
              "the internet can't join them. Files titles kept on Live aren't "
-             "downloaded.",
+@@ -102,40 +99,6 @@ DEFINE_bool(network_ignore_xstorage_version, true,
+             "from a newer version of the title. Some titles crash or exit when "
+             "they can't read them.",
              "Network");
+-UPDATE_from_bool(network_ignore_xstorage_version, 2026, 12, 23, 15, false);
 -DEFINE_string(network_test_room, "",
 -              "For testing play over the internet: Xenia instances that set "
 -              "the same room name join each other's network, as if they were "
@@ -576,7 +581,7 @@ index dea185f0f4..98361446de 100644
  DEFINE_string(network_title_servers, "",
                "Servers, as host names or IPv4 addresses separated by commas, "
                "that titles find in place of their publisher's servers on "
-@@ -241,56 +206,6 @@ std::unique_ptr<net::secure::PacketTransport> OpenTransport(
+@@ -257,56 +220,6 @@ std::unique_ptr<net::secure::PacketTransport> OpenTransport(
    return transport;
  }
  
@@ -633,19 +638,125 @@ index dea185f0f4..98361446de 100644
  // Titles with cross-platform System Link play on the host network as a
  // machine of the interface's subnet.
  std::unique_ptr<net::secure::PacketTransport> OpenCrossPlatformTransport(
-@@ -477,11 +392,6 @@ std::unique_ptr<net::XNet> CreateXNet(KernelState* kernel_state,
+@@ -452,61 +365,6 @@ std::optional<uint64_t> ParseXuid(std::string_view text) {
+   return xuid;
+ }
+ 
+-// What the profile titles know by |xuid| signs its relay store posts with,
+-// kept in its folder from the first time.
+-std::optional<net::nostr::Bytes32> RelayStoreSecret(KernelState* kernel_state,
+-                                                    std::string_view xuid) {
+-  const auto value = ParseXuid(xuid);
+-  if (!value) {
+-    return std::nullopt;
+-  }
+-  auto* profiles = kernel_state->xam_state()->profile_manager();
+-  const UserProfile* profile = profiles->GetProfileLive(*value);
+-  if (!profile) {
+-    profile = profiles->GetProfile(*value);
+-  }
+-  if (!profile) {
+-    return std::nullopt;
+-  }
+-  const auto path =
+-      profiles->GetProfilePath(profile->xuid()) / "relay_store.key";
+-  net::nostr::Bytes32 secret;
+-  std::error_code error;
+-  if (std::filesystem::exists(path, error) || error) {
+-    // Never replaced, as what the profile posted with it is the key's.
+-    std::ifstream in(path, std::ios::binary);
+-    if (std::filesystem::file_size(path, error) != secret.size() ||
+-        !in.read(reinterpret_cast<char*>(secret.data()), secret.size())) {
+-      XELOGE("XNet: can't read the profile's relay store key from {}",
+-             xe::strip_pii(xe::path_to_utf8(path)));
+-      return std::nullopt;
+-    }
+-    return secret;
+-  }
+-  net::Random(secret);
+-  // Whole or not at all.
+-  auto partial = path;
+-  partial += ".partial";
+-  {
+-    std::ofstream out(partial, std::ios::binary | std::ios::trunc);
+-    out.write(reinterpret_cast<const char*>(secret.data()), secret.size());
+-    out.flush();
+-    if (!out) {
+-      error = std::make_error_code(std::errc::io_error);
+-    }
+-  }
+-  if (!error) {
+-    std::filesystem::rename(partial, path, error);
+-  }
+-  if (error) {
+-    std::filesystem::remove(partial, error);
+-    XELOGW("XNet: the profile's relay store key can't be kept in {}",
+-           xe::strip_pii(xe::path_to_utf8(path)));
+-    return std::nullopt;
+-  }
+-  return secret;
+-}
+-
+ std::optional<net::Key> TitleLanKey(KernelState* kernel_state) {
+   auto module = kernel_state->GetExecutableModule();
+   xex2_opt_lan_key* lan_key = nullptr;
+@@ -566,25 +424,15 @@ std::unique_ptr<net::XNet> CreateXNet(KernelState* kernel_state,
+ 
+   net::secure::AssociationConfig association;
+   std::unique_ptr<net::secure::PacketTransport> transport;
+-  const bool internet = !cross_platform &&
+-                        cvars::network_transport == "tunnel" &&
+-                        !cvars::network_live_local_only;
+   if (cross_platform) {
+     association.cross_platform.emplace();
      transport = OpenCrossPlatformTransport(*association.cross_platform, port);
    } else {
      transport = OpenTransport(kernel_state->xconfig()->mac_address());
--    if (transport && cvars::network_transport == "tunnel" &&
--        !cvars::network_live_local_only) {
+-    if (transport && internet) {
 -      transport = AddInternet(kernel_state, std::move(transport),
 -                              kernel_state->emulator()->game_title_id(), key);
 -    }
    }
    if (!transport) {
      return nullptr;
-@@ -521,10 +431,22 @@ std::shared_ptr<net::XNet> GetXNet(KernelState* kernel_state) {
+   }
+-  // What players leave for each other goes over its relays.
+-  const net::secure::PacketTransport* internet_transport =
+-      internet ? transport.get() : nullptr;
+   const auto mac = transport->identity();
+ 
+   association.broadcast = *broadcast;
+@@ -610,29 +458,6 @@ std::unique_ptr<net::XNet> CreateXNet(KernelState* kernel_state,
+   auto xnet = std::make_unique<net::XNet>(address, std::move(transport),
+                                           std::move(association));
+   xnet->SetSystemLinkPort(port);
+-  if (cvars::network_title_servers.empty()) {
+-    const auto store =
+-        [&]() -> std::optional<net::title_servers::RelayStore::Config> {
+-      auto relays = internet_transport
+-                        ? net::InternetRelays(*internet_transport)
+-                        : nullptr;
+-      if (!relays) {
+-        return std::nullopt;
+-      }
+-      net::title_servers::RelayStore::Config config;
+-      config.relays = std::move(relays);
+-      config.title_id = execution->title_id;
+-      config.title_secret.assign(key.begin(), key.end());
+-      config.author_secret = [kernel_state](std::string_view author) {
+-        return RelayStoreSecret(kernel_state, author);
+-      };
+-      return config;
+-    };
+-    if (auto server = net::title_servers::Create(execution->title_id, store)) {
+-      XELOGI("XNet: in-process title server for {} started", server->name());
+-      xnet->ServeTitle(net::title_servers::kAddress, std::move(server));
+-    }
+-  }
+   return xnet;
+ }
+ 
+@@ -643,35 +468,24 @@ std::shared_ptr<net::XNet> GetXNet(KernelState* kernel_state) {
    return kernel_state->GetKernelModule<XamModule>("xam.xex")->xnet();
  }
  
@@ -661,8 +772,53 @@ index dea185f0f4..98361446de 100644
 +  return entries;
 +}
 +
- std::vector<ListedTitleServer> ListTitleServers() {
+ std::shared_ptr<net::LeaderboardStore> CreateLeaderboards(
+     KernelState* kernel_state, const net::XNet& xnet) {
+-  const auto key = TitleLanKey(kernel_state);
+-  if (!key) {
+-    return nullptr;
+-  }
+-  net::LeaderboardStore::Config config;
+-  config.relays = net::InternetRelays(xnet.transport());
+-  if (!config.relays) {
+-    config.relays =
+-        std::make_shared<net::nostr::RelayPool>(std::vector<std::string>());
+-  }
+-  config.title_id = kernel_state->title_id();
+-  config.title_secret.assign(key->begin(), key->end());
+-  config.player_secret = [kernel_state](std::string_view player) {
+-    return RelayStoreSecret(kernel_state, player);
+-  };
+-  config.player_file = [kernel_state](std::string_view player) {
+-    return LeaderboardFile(kernel_state, player);
+-  };
+-  config.combine = [kernel_state](uint32_t view_id, const net::Standing& older,
+-                                  const net::Standing& newer) {
+-    const auto* database = kernel_state->emulator()->game_info_database();
+-    const auto view =
+-        database ? database->GetEnglishStatsView(view_id) : std::nullopt;
+-    return view ? std::optional(CombineStandings(*view, older, newer))
+-                : std::nullopt;
+-  };
+-  return std::make_shared<net::LeaderboardStore>(std::move(config));
++  return std::make_shared<net::LeaderboardStore>(
++      [kernel_state](std::string_view player) {
++        return LeaderboardFile(kernel_state, player);
++      });
+ }
+ 
+ std::shared_ptr<net::LeaderboardStore> GetLeaderboards(
+@@ -760,15 +574,8 @@ std::filesystem::path LeaderboardFile(KernelState* kernel_state,
+ 
+ std::vector<ListedTitleServer> ListTitleServers(KernelState* kernel_state) {
    std::vector<ListedTitleServer> servers;
+-  if (cvars::network_title_servers.empty()) {
+-    auto xnet = GetXNet(kernel_state);
+-    if (xnet && xnet->Serves(net::title_servers::kAddress)) {
+-      servers.push_back({net::title_servers::kAddress, ""});
+-    }
+-    return servers;
+-  }
    for (const std::string& host :
 -       net::nostr::SplitRelayList(cvars::network_title_servers)) {
 +       SplitList(cvars::network_title_servers)) {

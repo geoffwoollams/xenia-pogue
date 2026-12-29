@@ -473,6 +473,10 @@ void TextureCache::RequestTextures(uint32_t used_texture_mask) {
           GuestToHostSwizzle(fetch.swizzle, GetHostFormatSwizzle(binding.key));
       binding.integer_scale_bits =
           GetIntegerScaleBits(fetch, binding.swizzled_signs);
+      if (IsDrawResolutionScaled() &&
+          texture_util::IsPossiblyTiledNoise(fetch)) {
+        binding.integer_scale_bits |= UINT32_C(1) << 27;
+      }
 
       // Check if need to load the unsigned and the signed versions of the
       // texture (if the format is emulated with different host bit
@@ -1709,8 +1713,9 @@ const TextureCache::TextureKey* TextureCache::GetActiveScaledResolveTextureKey(
   return &texture->key();
 }
 
-bool TextureCache::IsActiveScaledColorTextureLargerThan(
+uint32_t TextureCache::GetWidestActiveScaledColorTextureLargerThan(
     uint32_t fetch_constant_mask, uint32_t width, uint32_t height) const {
+  uint32_t widest = 0;
   uint32_t fetch_constant_index;
   while (xe::bit_scan_forward(fetch_constant_mask, &fetch_constant_index)) {
     fetch_constant_mask = xe::clear_lowest_bit(fetch_constant_mask);
@@ -1723,10 +1728,10 @@ bool TextureCache::IsActiveScaledColorTextureLargerThan(
     }
     if (key->GetWidth() * 2 >= width * 3 &&
         key->GetHeight() * 2 >= height * 3) {
-      return true;
+      widest = std::max(widest, key->GetWidth());
     }
   }
-  return false;
+  return widest;
 }
 
 uint32_t TextureCache::GetActiveScaledTexturesSized(

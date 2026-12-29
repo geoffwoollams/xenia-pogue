@@ -78,10 +78,10 @@ index cfa6eae861..a6973ef4be 100644
  
  DECLARE_bool(submit_on_primary_buffer_end);
 diff --git a/src/xenia/gpu/vulkan/vulkan_render_target_cache.cc b/src/xenia/gpu/vulkan/vulkan_render_target_cache.cc
-index 56252bc6ec..cb4dd0d49c 100644
+index 205f99e03e..882388c3ab 100644
 --- a/src/xenia/gpu/vulkan/vulkan_render_target_cache.cc
 +++ b/src/xenia/gpu/vulkan/vulkan_render_target_cache.cc
-@@ -299,6 +299,33 @@ bool VulkanRenderTargetCache::Initialize() {
+@@ -300,6 +300,33 @@ bool VulkanRenderTargetCache::Initialize() {
          "samples of 4x MSAA");
    }
  
@@ -115,7 +115,7 @@ index 56252bc6ec..cb4dd0d49c 100644
    // Set up Xenos MSAA sample locations for sample counts the device supports.
    if (vulkan_device->extensions().ext_EXT_sample_locations) {
      for (uint32_t i = 0; i < 2; ++i) {
-@@ -885,6 +912,17 @@ void VulkanRenderTargetCache::Shutdown(bool from_destructor) {
+@@ -886,6 +913,17 @@ void VulkanRenderTargetCache::Shutdown(bool from_destructor) {
    retired_render_targets_.clear();
    DestroyAllRenderTargets(true);
  
@@ -133,7 +133,7 @@ index 56252bc6ec..cb4dd0d49c 100644
    for (const auto& dump_pipeline_pair : dump_pipelines_) {
      // May be null to prevent recreation attempts.
      if (dump_pipeline_pair.second != VK_NULL_HANDLE) {
-@@ -1038,6 +1076,13 @@ void VulkanRenderTargetCache::CompletedSubmissionUpdated() {
+@@ -1039,6 +1077,13 @@ void VulkanRenderTargetCache::CompletedSubmissionUpdated() {
           retired_render_targets_.front().first <= completed_submission) {
      retired_render_targets_.pop_front();
    }
@@ -147,7 +147,7 @@ index 56252bc6ec..cb4dd0d49c 100644
    if (transfer_vertex_buffer_pool_) {
      transfer_vertex_buffer_pool_->Reclaim(completed_submission);
    }
-@@ -3070,6 +3115,12 @@ VulkanRenderTargetCache::GetHostRenderTargetsFramebuffer(
+@@ -3071,6 +3116,12 @@ VulkanRenderTargetCache::GetHostRenderTargetsFramebuffer(
      key.color_3_base_tiles =
          depth_and_color_render_targets[4]->key().base_tiles;
    }
@@ -160,7 +160,7 @@ index 56252bc6ec..cb4dd0d49c 100644
    auto it = framebuffers_.find(key);
    if (it != framebuffers_.end()) {
      return &it->second;
-@@ -3280,6 +3331,10 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
+@@ -3281,6 +3332,10 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
    const EdramTransferModeInfo& mode =
        kEdramTransferModes[size_t(key.shader_key.mode)];
  
@@ -171,7 +171,7 @@ index 56252bc6ec..cb4dd0d49c 100644
    uint32_t dest_sample_count = uint32_t(1)
                                 << uint32_t(key.shader_key.dest_msaa_samples);
    bool dest_is_masked_sample =
-@@ -3419,7 +3474,8 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
+@@ -3420,7 +3475,8 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
    }
    if ((mode.output == EdramTransferOutput::kDepth &&
         vulkan_device->extensions().ext_EXT_shader_stencil_export) ||
@@ -181,7 +181,7 @@ index 56252bc6ec..cb4dd0d49c 100644
      depth_stencil_state.stencilTestEnable = VK_TRUE;
      depth_stencil_state.front.failOp = VK_STENCIL_OP_KEEP;
      depth_stencil_state.front.passOp = VK_STENCIL_OP_REPLACE;
-@@ -3451,6 +3507,10 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
+@@ -3452,6 +3508,10 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
          VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
          VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
    }
@@ -192,7 +192,7 @@ index 56252bc6ec..cb4dd0d49c 100644
  
    std::array<VkDynamicState, 3> dynamic_states;
    VkPipelineDynamicStateCreateInfo dynamic_state;
-@@ -3461,7 +3521,8 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
+@@ -3462,7 +3522,8 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
    dynamic_state.pDynamicStates = dynamic_states.data();
    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_VIEWPORT;
    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_SCISSOR;
@@ -202,7 +202,7 @@ index 56252bc6ec..cb4dd0d49c 100644
      dynamic_states[dynamic_state.dynamicStateCount++] =
          VK_DYNAMIC_STATE_STENCIL_WRITE_MASK;
    }
-@@ -3478,7 +3539,12 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
+@@ -3479,7 +3540,12 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
      pipeline_rendering_create_info.viewMask = 0;
  
      // Transfers target a single attachment - either depth or color.
@@ -216,7 +216,7 @@ index 56252bc6ec..cb4dd0d49c 100644
        // Depth attachment.
        depth_attachment_format =
            GetDepthVulkanFormat(key.render_pass_key.depth_format);
-@@ -3569,6 +3635,142 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
+@@ -3570,6 +3636,146 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
    return transfer_pipelines_.emplace(key, pipelines).first->second.data();
  }
  
@@ -321,6 +321,10 @@ index 56252bc6ec..cb4dd0d49c 100644
 +  uint32_t scale_y = GetKeyScaleY(dest_rt_key);
 +  stencil_transfer_copy_regions_.clear();
 +  for (const Transfer& transfer : transfers) {
++    if (transfer.source_contents.HasStencilClearValue()) {
++      // Cleared rather than drawn.
++      continue;
++    }
 +    Transfer::Rectangle rectangles[Transfer::kMaxRectanglesWithCutout];
 +    uint32_t rectangle_count = transfer.GetRectangles(
 +        dest_rt_key, edram_tile_count(), rectangles, cutout);
@@ -356,15 +360,19 @@ index 56252bc6ec..cb4dd0d49c 100644
 +  return true;
 +}
 +
- bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
-     uint32_t render_target_count, RenderTarget* const* render_targets,
-     const std::vector<Transfer>* render_target_transfers,
-@@ -3905,6 +4107,15 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+ VkClearAttachment VulkanRenderTargetCache::GetClearAttachment(
+     RenderTargetKey key, uint64_t clear_value) {
+   VkClearAttachment attachment;
+@@ -4009,6 +4215,19 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
        bool need_stencil_bit_draws =
            dest_rt_key.is_depth &&
            !vulkan_device->extensions().ext_EXT_shader_stencil_export;
 +      const StencilTransferImage* stencil_transfer_image = nullptr;
 +      if (need_stencil_bit_draws && stencil_transfer_via_copy_ &&
++          std::any_of(current_transfers.cbegin(), current_transfers.cend(),
++                      [](const Transfer& transfer) {
++                        return !transfer.source_contents.HasStencilClearValue();
++                      }) &&
 +          CanCopyTransferredStencil(
 +              dest_rt_key, transfer_framebuffer->host_extent, current_transfers,
 +              resolve_clear_rectangle)) {
@@ -375,16 +383,16 @@ index 56252bc6ec..cb4dd0d49c 100644
        current_transfer_invocations_.clear();
        current_transfer_invocations_.reserve(
            current_transfers.size() << uint32_t(need_stencil_bit_draws));
-@@ -3968,6 +4179,8 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -4076,6 +4295,8 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
              new_transfer_shader_key.mode =
                  source_rt_key.is_depth ? EdramTransferMode::kDepthToStencilBit
                                         : EdramTransferMode::kColorToStencilBit;
 +            new_transfer_shader_key.stencil_as_color =
 +                stencil_transfer_image != nullptr;
-             stencil_clear_rectangle_count +=
-                 transfer.GetRectangles(dest_rt_key, edram_tile_count(), nullptr,
-                                        resolve_clear_rectangle);
-@@ -4006,6 +4219,16 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+           } else {
+             if (dest_rt_key.is_depth) {
+               if (host_depth_source_vulkan_rt) {
+@@ -4111,6 +4332,16 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
        }
        std::sort(current_transfer_invocations_.begin(),
                  current_transfer_invocations_.end());
@@ -401,7 +409,7 @@ index 56252bc6ec..cb4dd0d49c 100644
  
        for (auto it = current_transfer_invocations_.cbegin();
             it != current_transfer_invocations_.cend(); ++it) {
-@@ -4035,11 +4258,28 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -4140,87 +4371,118 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
  
        // Perform the transfers for the render target.
  
@@ -429,12 +437,163 @@ index 56252bc6ec..cb4dd0d49c 100644
 +      }
 +      bool stencil_copy_pending = stencil_transfer_image != nullptr;
  
--      if (stencil_clear_rectangle_count) {
-+      if (stencil_clear_rectangle_count && !stencil_transfer_image) {
-         VkClearAttachment* stencil_clear_attachment;
-         VkClearRect* stencil_clear_rect_write_ptr;
-         command_buffer.CmdClearAttachmentsEmplace(1, stencil_clear_attachment,
-@@ -4147,6 +4387,41 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+       // Transfers from cleared EDRAM are clears to the same value. Stencil bit
+       // draws need the stencil cleared to 0 first, which the cleared stencil of
+-      // the source replaces. One clear per value.
++      // the source replaces. One clear per value. Stencil that was copied from
++      // the stencil transfer image is kept.
++      constexpr uint64_t kClearDepthOnly = uint64_t(1) << 33;
+       auto get_transfer_clear = [&](const Transfer& transfer) -> uint64_t {
+         const EdramContents& contents = transfer.source_contents;
+         if (contents.IsCleared()) {
+           return (uint64_t(1) << 32) | contents.value;
+         }
+         if (need_stencil_bit_draws) {
+-          return contents.HasStencilClearValue()
+-                     ? contents.GetStencilClearValue()
+-                     : 0;
++          if (contents.HasStencilClearValue()) {
++            return contents.GetStencilClearValue();
++          }
++          return stencil_transfer_image ? kClearDepthOnly : 0;
+         }
+         return UINT64_MAX;
+       };
+-      for (auto it = current_transfers.cbegin(); it != current_transfers.cend();
+-           ++it) {
+-        uint64_t clear = get_transfer_clear(*it);
+-        if (clear == UINT64_MAX ||
+-            std::any_of(current_transfers.cbegin(), it,
+-                        [&](const Transfer& previous_transfer) {
+-                          return get_transfer_clear(previous_transfer) == clear;
+-                        })) {
+-          continue;
+-        }
+-        uint32_t clear_rectangle_count = 0;
+-        for (auto it_value = it; it_value != current_transfers.cend();
+-             ++it_value) {
+-          if (get_transfer_clear(*it_value) == clear) {
+-            clear_rectangle_count +=
+-                it_value->GetRectangles(dest_rt_key, edram_tile_count(),
+-                                        nullptr, resolve_clear_rectangle);
+-          }
+-        }
+-        assert_not_zero(clear_rectangle_count);
+-        VkClearAttachment* clear_attachment;
+-        VkClearRect* clear_rect_write_ptr;
+-        command_buffer.CmdClearAttachmentsEmplace(
+-            1, clear_attachment, clear_rectangle_count, clear_rect_write_ptr);
+-        if (clear >> 32) {
+-          uint32_t clear_value = uint32_t(clear);
+-          *clear_attachment = GetClearAttachment(
+-              dest_rt_key, clear_value | (uint64_t(clear_value) << 32));
+-        } else {
+-          // The transfer overwrites the depth, but if it isn't cleared first,
+-          // NVIDIA may stop rejecting hidden pixels early in later draws.
+-          clear_attachment->aspectMask =
+-              VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+-          clear_attachment->colorAttachment = 0;
+-          clear_attachment->clearValue.depthStencil.depth = 0.0f;
+-          clear_attachment->clearValue.depthStencil.stencil = uint32_t(clear);
+-        }
+-        for (auto it_value = it; it_value != current_transfers.cend();
+-             ++it_value) {
+-          if (get_transfer_clear(*it_value) != clear) {
++      auto clear_before_transfers = [&]() {
++        for (auto it = current_transfers.cbegin();
++             it != current_transfers.cend(); ++it) {
++          uint64_t clear = get_transfer_clear(*it);
++          if (clear == UINT64_MAX ||
++              std::any_of(current_transfers.cbegin(), it,
++                          [&](const Transfer& previous_transfer) {
++                            return get_transfer_clear(previous_transfer) ==
++                                   clear;
++                          })) {
+             continue;
+           }
+-          Transfer::Rectangle
+-              clear_rectangles[Transfer::kMaxRectanglesWithCutout];
+-          uint32_t transfer_clear_rectangle_count = it_value->GetRectangles(
+-              dest_rt_key, edram_tile_count(), clear_rectangles,
+-              resolve_clear_rectangle);
+-          for (uint32_t j = 0; j < transfer_clear_rectangle_count; ++j) {
+-            const Transfer::Rectangle& clear_rectangle = clear_rectangles[j];
+-            clear_rect_write_ptr->rect.offset.x =
+-                int32_t(clear_rectangle.x_pixels * GetKeyScaleX(dest_rt_key));
+-            clear_rect_write_ptr->rect.offset.y =
+-                int32_t(clear_rectangle.y_pixels * GetKeyScaleY(dest_rt_key));
+-            clear_rect_write_ptr->rect.extent.width =
+-                clear_rectangle.width_pixels * GetKeyScaleX(dest_rt_key);
+-            clear_rect_write_ptr->rect.extent.height =
+-                clear_rectangle.height_pixels * GetKeyScaleY(dest_rt_key);
+-            clear_rect_write_ptr->baseArrayLayer = 0;
+-            clear_rect_write_ptr->layerCount = 1;
+-            ++clear_rect_write_ptr;
++          uint32_t clear_rectangle_count = 0;
++          for (auto it_value = it; it_value != current_transfers.cend();
++               ++it_value) {
++            if (get_transfer_clear(*it_value) == clear) {
++              clear_rectangle_count +=
++                  it_value->GetRectangles(dest_rt_key, edram_tile_count(),
++                                          nullptr, resolve_clear_rectangle);
++            }
++          }
++          assert_not_zero(clear_rectangle_count);
++          VkClearAttachment* clear_attachment;
++          VkClearRect* clear_rect_write_ptr;
++          command_buffer.CmdClearAttachmentsEmplace(
++              1, clear_attachment, clear_rectangle_count, clear_rect_write_ptr);
++          if (clear == kClearDepthOnly) {
++            clear_attachment->aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
++            clear_attachment->colorAttachment = 0;
++            clear_attachment->clearValue.depthStencil.depth = 0.0f;
++            clear_attachment->clearValue.depthStencil.stencil = 0;
++          } else if (clear >> 32) {
++            uint32_t clear_value = uint32_t(clear);
++            *clear_attachment = GetClearAttachment(
++                dest_rt_key, clear_value | (uint64_t(clear_value) << 32));
++          } else {
++            // The transfer overwrites the depth, but if it isn't cleared first,
++            // NVIDIA may stop rejecting hidden pixels early in later draws.
++            clear_attachment->aspectMask =
++                VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
++            clear_attachment->colorAttachment = 0;
++            clear_attachment->clearValue.depthStencil.depth = 0.0f;
++            clear_attachment->clearValue.depthStencil.stencil = uint32_t(clear);
++          }
++          for (auto it_value = it; it_value != current_transfers.cend();
++               ++it_value) {
++            if (get_transfer_clear(*it_value) != clear) {
++              continue;
++            }
++            Transfer::Rectangle
++                clear_rectangles[Transfer::kMaxRectanglesWithCutout];
++            uint32_t transfer_clear_rectangle_count = it_value->GetRectangles(
++                dest_rt_key, edram_tile_count(), clear_rectangles,
++                resolve_clear_rectangle);
++            for (uint32_t j = 0; j < transfer_clear_rectangle_count; ++j) {
++              const Transfer::Rectangle& clear_rectangle = clear_rectangles[j];
++              clear_rect_write_ptr->rect.offset.x = int32_t(
++                  clear_rectangle.x_pixels * GetKeyScaleX(dest_rt_key));
++              clear_rect_write_ptr->rect.offset.y = int32_t(
++                  clear_rectangle.y_pixels * GetKeyScaleY(dest_rt_key));
++              clear_rect_write_ptr->rect.extent.width =
++                  clear_rectangle.width_pixels * GetKeyScaleX(dest_rt_key);
++              clear_rect_write_ptr->rect.extent.height =
++                  clear_rectangle.height_pixels * GetKeyScaleY(dest_rt_key);
++              clear_rect_write_ptr->baseArrayLayer = 0;
++              clear_rect_write_ptr->layerCount = 1;
++              ++clear_rect_write_ptr;
++            }
+           }
+         }
++      };
++      if (!stencil_transfer_image) {
++        clear_before_transfers();
+       }
+ 
+       // Prefer power of two viewports for exact division by simply biasing the
+@@ -4293,6 +4555,42 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
              (transfer_pipeline_layout_info.used_push_constant_dwords &
               kEdramTransferUsedPushConstantDwordStencilMaskBit) != 0;
  
@@ -471,12 +630,13 @@ index 56252bc6ec..cb4dd0d49c 100644
 +          command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
 +              transfer_render_pass, transfer_framebuffer, transfer_dest_view,
 +              true);
++          clear_before_transfers();
 +        }
 +
          uint32_t transfer_vertex_count = 6 * transfer_rectangle_count;
          VkBuffer transfer_vertex_buffer;
          VkDeviceSize transfer_vertex_buffer_offset;
-@@ -4390,9 +4665,10 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -4536,9 +4834,10 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
              command_processor_.BindExternalGraphicsPipeline(
                  transfer_pipelines[j]);
            }
@@ -491,7 +651,7 @@ index 56252bc6ec..cb4dd0d49c 100644
                command_buffer.CmdVkPushConstants(
                    transfer_pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT,
 diff --git a/src/xenia/gpu/vulkan/vulkan_render_target_cache.h b/src/xenia/gpu/vulkan/vulkan_render_target_cache.h
-index ebf2b5af01..acbdfd869b 100644
+index dd4b4c23f5..5a7a287cdf 100644
 --- a/src/xenia/gpu/vulkan/vulkan_render_target_cache.h
 +++ b/src/xenia/gpu/vulkan/vulkan_render_target_cache.h
 @@ -572,6 +572,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
@@ -504,7 +664,7 @@ index ebf2b5af01..acbdfd869b 100644
  
      // Including all the padding, for a stable hash.
      FramebufferKey() { Reset(); }
-@@ -763,6 +766,36 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
+@@ -770,6 +773,36 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    bool depth_float24_conversion_supported_ = false;
  
    bool msaa_2x_attachments_supported_ = false;

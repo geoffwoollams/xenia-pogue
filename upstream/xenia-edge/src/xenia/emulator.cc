@@ -44,6 +44,7 @@
 #include "xenia/kernel/smc.h"
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
+#include "xenia/kernel/voice_devices.h"
 #include "xenia/kernel/xam/achievement_manager.h"
 #include "xenia/kernel/xam/content_manager.h"
 #include "xenia/kernel/xam/indie_game.h"
@@ -58,6 +59,7 @@
 #include "xenia/kernel/xbdm/xbdm_module.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_module.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
+#include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
 #include "xenia/kernel/xconfig.h"
 #include "xenia/kernel/xfile.h"
 #include "xenia/kernel/xthread.h"
@@ -143,9 +145,10 @@ DEFINE_bool(allow_game_relative_writes, false,
 // Emulator rather than in xenia_main.cc - the trace dumps, trace viewers and
 // demos all host an Emulator without linking the app.
 #if XE_PLATFORM_WIN32
-#define APU_OPTIONS "[xaudio2, sdl, nop]"
+#define APU_OPTIONS "[sdl, nop]"
 #define GPU_OPTIONS "[vulkan, null]"
-DEFINE_string(apu, "xaudio2", "Audio system. Use: " APU_OPTIONS, "APU");
+DEFINE_string(apu, "sdl", "Audio system. Use: " APU_OPTIONS, "APU");
+UPDATE_from_string(apu, 2026, 12, 24, 17, "xaudio2");
 DEFINE_string(gpu, "vulkan", "Graphics system. Use: " GPU_OPTIONS, "GPU");
 UPDATE_from_string(gpu, 2026, 11, 30, 1, "d3d12");
 #elif XE_PLATFORM_MAC
@@ -211,6 +214,7 @@ Emulator::Emulator(const std::filesystem::path& command_line,
       audio_media_player_(),
       graphics_system_(),
       input_system_(),
+      voice_devices_(std::make_unique<kernel::VoiceDevices>(this)),
       export_resolver_(),
       file_system_(),
       kernel_state_(),
@@ -278,6 +282,7 @@ void Emulator::Shutdown() {
   // Keep input_system_ alive across relaunch — it's bound to the persistent
   // window and SDL requires init/quit on the same thread.
   if (!relaunching_) {
+    voice_devices_.reset();
     input_system_.reset();
   }
   graphics_system_.reset();
@@ -2557,8 +2562,9 @@ bool Emulator::PlayBootAnimation() {
   uint32_t logo = 0;
   title->GetOptHeader(XEX_HEADER_XBOX360_LOGO, &logo);
   // Does what xam's title startup routine does before the entry point.
+  // Not on CPU 3, where the higher-priority animation thread would starve it.
   auto loader = kernel::object_ref<kernel::XHostThread>(new kernel::XHostThread(
-      kernel_state_.get(), 128 * 1024, 0,
+      kernel_state_.get(), 128 * 1024, kernel::xboxkrnl::AffinityCpu0,
       [this, xboxkrnl, animation, logo, main_thread = main_thread_]() {
         if (auto animation_thread = xboxkrnl->StartBootAnimation(
                 animation, /*main_thread=*/false)) {

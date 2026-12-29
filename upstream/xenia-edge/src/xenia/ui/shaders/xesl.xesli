@@ -756,8 +756,12 @@ float4_xe float_x4_xe(float x) { return float4_xe(x, x, x, x); }
   #define texture_2d_ms_xe texture2DMS
   #define sampler_2d_xe sampler2D
   #define image_2d_xe image2D
+  #define image_2d_uint_xe uimage2D
   #define image_format_rgb10_a2_xe rgb10_a2
   #define image_format_rgba16f_xe rgba16f
+  #define image_format_r32ui_xe r32ui
+  #define image_format_rgba16ui_xe rgba16ui
+  #define image_format_rgba32ui_xe rgba32ui
   // Binding declarations.
   #define texture_xe(texture_type, name, glsl_set, glsl_binding, hlsl_t, \
                      hlsl_t_space, msl_texture)                          \
@@ -812,8 +816,13 @@ float4_xe float_x4_xe(float x) { return float4_xe(x, x, x, x); }
   #define texture_2d_xe Texture2D<float4_xe>
   #define texture_2d_ms_xe Texture2DMS<float4_xe>
   #define image_2d_xe RWTexture2D
+  #define image_2d_uint_xe RWTexture2D
   #define image_format_rgb10_a2_xe unorm float4
   #define image_format_rgba16f_xe float4
+  // Four components whatever the format, like imageStore in GLSL.
+  #define image_format_r32ui_xe uint4_xe
+  #define image_format_rgba16ui_xe uint4_xe
+  #define image_format_rgba32ui_xe uint4_xe
   // Binding declarations.
   #define texture_xe(texture_type, name, glsl_set, glsl_binding, hlsl_t, \
                      hlsl_t_space, msl_texture)                          \
@@ -854,8 +863,12 @@ float4_xe float_x4_xe(float x) { return float4_xe(x, x, x, x); }
   #define texture_2d_xe texture2d<float>
   #define texture_2d_ms_xe texture2d_ms<float>
   #define image_2d_xe texture2d
+  #define image_2d_uint_xe texture2d
   #define image_format_rgb10_a2_xe float
   #define image_format_rgba16f_xe float
+  #define image_format_r32ui_xe uint
+  #define image_format_rgba16ui_xe uint
+  #define image_format_rgba32ui_xe uint
   // Binding declarations.
   #define texture_xe(texture_type, name, glsl_set, glsl_binding, hlsl_t, \
                      hlsl_t_space, msl_texture)                          \
