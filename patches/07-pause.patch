@@ -286,3 +286,19 @@ index 6b89f9d68a..d4ef0dba91 100644
  }
  
  void KernelState::InitializeXbdmCpuCounters() {
+diff --git a/src/xenia/kernel/xthread.cc b/src/xenia/kernel/xthread.cc
+index 70b70026c4..ddacc419a9 100644
+--- a/src/xenia/kernel/xthread.cc
++++ b/src/xenia/kernel/xthread.cc
+@@ -1257,7 +1257,10 @@ X_STATUS XThread::Delay(uint32_t processor_mode, uint32_t alertable,
+     // deadline, returning early on a user APC when alertable.
+     auto* scheduler = kernel_state()->guest_scheduler();
+     if (timeout_ms == 0) {
+-      scheduler->YieldExecution(false);
++      // As NtYieldExecution, which this is on the console too: the slice ends,
++      // and with it a boost. Two boosted threads that wait for a third like
++      // this would otherwise only ever make way for each other.
++      scheduler->YieldExecution(true);
+       return X_STATUS_SUCCESS;
+     }
+     uint64_t deadline = Clock::QueryHostUptimeMillis() + timeout_ms;
