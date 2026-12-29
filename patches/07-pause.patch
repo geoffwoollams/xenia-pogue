@@ -230,7 +230,7 @@ index 7a9185cf46..649b36f6cb 100644
    // Per-CPU dispatch state, each driven by its own host thread. Ready and
    // blocked fibers are intrusive FIFOs linked through
 diff --git a/src/xenia/kernel/kernel_state.cc b/src/xenia/kernel/kernel_state.cc
-index 6b89f9d68a..d4ef0dba91 100644
+index 6b89f9d68a..67fbf4b061 100644
 --- a/src/xenia/kernel/kernel_state.cc
 +++ b/src/xenia/kernel/kernel_state.cc
 @@ -40,6 +40,7 @@
@@ -278,7 +278,30 @@ index 6b89f9d68a..d4ef0dba91 100644
      });
      return X_STATUS_SUCCESS;
    }
-@@ -1620,8 +1633,6 @@ uint32_t KernelState::CreateKeTimestampBundle() {
+@@ -1371,6 +1384,12 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
+                            ? xam::PendingInviteUser(this)
+                            : std::nullopt;
+   auto global_lock = global_critical_region_.Acquire();
++  // A title can make two listeners alike at its start and read the signed-in
++  // users from the second.
++  const bool sign_in_unread =
++      std::ranges::any_of(notify_listeners_, [](const auto& other) {
++        return other->IsPending(kXNotificationSystemSignInChanged);
++      });
+   notify_listeners_.push_back(retain_object(listener));
+ 
+   // Games seem to expect a few notifications on startup, only for the first
+@@ -1388,7 +1407,8 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
+       listener->EnqueueNotification(kXNotificationSystemStorageDevicesChanged,
+                                     0);
+     }
+-  } else if (listener->mask() == (kXNotifySystem | kXNotifyLive)) {
++  } else if (listener->mask() == (kXNotifySystem | kXNotifyLive) ||
++             (listener->mask() & kXNotifySystem && sign_in_unread)) {
+     // A later listener for both system and Live messages gets the signed-in
+     // users again (from the Netplay fork): 4E4D07ED and 58410869 can't create
+     // Live sessions, and 4D5307D4 won't open its Live menus, without it. Held
+@@ -1620,8 +1640,6 @@ uint32_t KernelState::CreateKeTimestampBundle() {
    // Check again under lock - should have been initialized during boot
    if (ke_timestamp_bundle_ptr_) {
      // Already initialized during InitializeKernelGuestGlobals
@@ -287,7 +310,7 @@ index 6b89f9d68a..d4ef0dba91 100644
      return ke_timestamp_bundle_ptr_;
    }
  
-@@ -2149,10 +2160,16 @@ void KernelState::InitializeKernelGuestGlobals() {
+@@ -2149,10 +2167,16 @@ void KernelState::InitializeKernelGuestGlobals() {
  
    ke_timestamp_bundle_ptr_ = pKeTimeStampBundle;
  
@@ -308,6 +331,35 @@ index 6b89f9d68a..d4ef0dba91 100644
  }
  
  void KernelState::InitializeXbdmCpuCounters() {
+diff --git a/src/xenia/kernel/xnotifylistener.cc b/src/xenia/kernel/xnotifylistener.cc
+index d0d529ee92..ec2688638e 100644
+--- a/src/xenia/kernel/xnotifylistener.cc
++++ b/src/xenia/kernel/xnotifylistener.cc
+@@ -71,6 +71,11 @@ void XNotifyListener::HoldNotification(XNotificationID id, uint32_t data) {
+   wait_handle_->Set();
+ }
+ 
++bool XNotifyListener::IsPending(XNotificationID id) const {
++  auto global_lock = global_critical_region_.Acquire();
++  return notifications_.contains(QueueKey(id));
++}
++
+ // The console keeps a queue per area and clears the signal when a read empties
+ // one, even with notifications left in another area.
+ void XNotifyListener::RemoveNotification(Notifications::iterator it) {
+diff --git a/src/xenia/kernel/xnotifylistener.h b/src/xenia/kernel/xnotifylistener.h
+index ab064597c7..5b922404f3 100644
+--- a/src/xenia/kernel/xnotifylistener.h
++++ b/src/xenia/kernel/xnotifylistener.h
+@@ -62,6 +62,8 @@ class XNotifyListener : public XObject {
+   // Queues |id| with |data| once the next read of the listener is over. A wait
+   // on the listener returns already.
+   void HoldNotification(XNotificationID id, uint32_t data);
++  // Whether |id| is queued and yet to be read.
++  bool IsPending(XNotificationID id) const;
+   bool DequeueNotification(XNotificationID* out_id, uint32_t* out_data);
+   bool DequeueNotification(XNotificationID id, uint32_t* out_data);
+ 
 diff --git a/src/xenia/kernel/xthread.cc b/src/xenia/kernel/xthread.cc
 index 70b70026c4..9e40ceb4e1 100644
 --- a/src/xenia/kernel/xthread.cc
