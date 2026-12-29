@@ -170,10 +170,22 @@ index 4a5f89455a..5ba6a5cdd4 100644
            // performed so the wait is for the submission the signal is held
            // for. Without one the guest's vblank callback may write what is
 diff --git a/src/xenia/kernel/guest_scheduler.cc b/src/xenia/kernel/guest_scheduler.cc
-index f7d26387cf..56c068fa90 100644
+index f7d26387cf..e0b698d497 100644
 --- a/src/xenia/kernel/guest_scheduler.cc
 +++ b/src/xenia/kernel/guest_scheduler.cc
-@@ -2181,7 +2181,10 @@ void GuestScheduler::WatchdogLoop() {
+@@ -511,6 +511,11 @@ void GuestScheduler::ResumeThread(XThread* thread) {
+   MarkReady(thread);
+ }
+ 
++bool GuestScheduler::IsRunningOn(const XThread* thread, int cpu_index) {
++  std::lock_guard<std::mutex> lock(lock_);
++  return cpus_[cpu_index].current_thread == thread;
++}
++
+ void GuestScheduler::SuspendThread(XThread* thread) {
+   assert_not_null(thread);
+   if (!started_.load() || stopped_.load()) {
+@@ -2181,7 +2186,10 @@ void GuestScheduler::WatchdogLoop() {
      period_us = kMinWatchdogPeriodUs;
    }
    while (!shutting_down_.load()) {
@@ -185,7 +197,7 @@ index f7d26387cf..56c068fa90 100644
        // Event wait so Shutdown's Set is observed immediately.
        xe::threading::Wait(watchdog_event_.get(),
                            std::chrono::milliseconds(period_us / 1000));
-@@ -2197,7 +2200,8 @@ void GuestScheduler::WatchdogLoop() {
+@@ -2197,7 +2205,8 @@ void GuestScheduler::WatchdogLoop() {
      // Only meaningful once something has been dispatched, so a title still
      // loading is not reported.
      uint32_t frame = xe::logging::GetFrameNumber();
@@ -196,10 +208,20 @@ index f7d26387cf..56c068fa90 100644
        no_progress_ticks_ = 0;
        no_progress_reported_ = false;
 diff --git a/src/xenia/kernel/guest_scheduler.h b/src/xenia/kernel/guest_scheduler.h
-index 7a9185cf46..136a01fd7a 100644
+index 7a9185cf46..649b36f6cb 100644
 --- a/src/xenia/kernel/guest_scheduler.h
 +++ b/src/xenia/kernel/guest_scheduler.h
-@@ -205,6 +205,7 @@ class GuestScheduler {
+@@ -74,6 +74,9 @@ class GuestScheduler {
+   // which is not parked yet and just gets dispatched again.
+   void ResumeThread(XThread* thread);
+ 
++  // Whether |thread|, which may no longer exist, is what a CPU runs just now.
++  bool IsRunningOn(const XThread* thread, int cpu_index);
++
+   // Re-links a ready thread into its correct priority level after a priority
+   // change. No-op if not queued.
+   void RequeueForPriority(XThread* thread);
+@@ -205,6 +208,7 @@ class GuestScheduler {
    // Floor on the watchdog's wake period. Below this the wakeups cost more than
    // the preemption accuracy is worth on a mobile SoC.
    static constexpr uint64_t kMinWatchdogPeriodUs = 250;
@@ -287,10 +309,101 @@ index 6b89f9d68a..d4ef0dba91 100644
  
  void KernelState::InitializeXbdmCpuCounters() {
 diff --git a/src/xenia/kernel/xthread.cc b/src/xenia/kernel/xthread.cc
-index 70b70026c4..ddacc419a9 100644
+index 70b70026c4..9e40ceb4e1 100644
 --- a/src/xenia/kernel/xthread.cc
 +++ b/src/xenia/kernel/xthread.cc
-@@ -1257,7 +1257,10 @@ X_STATUS XThread::Delay(uint32_t processor_mode, uint32_t alertable,
+@@ -11,6 +11,7 @@
+ 
+ #if XE_PLATFORM_LINUX || XE_PLATFORM_ANDROID || XE_PLATFORM_MAC
+ #include <pthread.h>
++#include <time.h>
+ #endif
+ 
+ #include "xenia/base/clock.h"
+@@ -36,9 +37,47 @@ DEFINE_int64(main_xthread_stack_size_multiplier_hack, 1,
+ namespace xe {
+ namespace kernel {
+ 
+-// How long a thread created for another processor waits before it starts, as
+-// that processor is interrupted on the console (XThread::Create).
+-constexpr auto kCrossCpuStartDelay = std::chrono::microseconds(100);
++// How long the thread that starts one on another processor runs on before that
++// one begins, as that processor is interrupted first on the console
++// (XThread::WaitForStarter). In processor time, so it holds on a busy computer,
++// with room for code that has yet to be translated.
++constexpr int64_t kStarterRunsOnNs = 2'000'000;
++// It begins after this in any case.
++constexpr auto kStarterRunsOnLimit = std::chrono::milliseconds(20);
++
++static int64_t ThreadTimeNs(clockid_t clock) {
++  timespec time;
++  return clock_gettime(clock, &time)
++             ? -1
++             : int64_t(time.tv_sec) * 1'000'000'000 + time.tv_nsec;
++}
++
++void XThread::NoteStarter() {
++  starter_ = GetCurrentFiberThread();
++  starter_cpu_ = starter_ ? starter_->active_cpu() : 0;
++  if (!starter_ || pthread_getcpuclockid(pthread_self(), &starter_clock_)) {
++    starter_ = nullptr;
++    return;
++  }
++  starter_time_ns_ = ThreadTimeNs(starter_clock_);
++}
++
++void XThread::WaitForStarter() {
++  if (!starter_ || starter_cpu_ == active_cpu()) {
++    return;
++  }
++  // The starter may be gone by now, so it is only compared.
++  auto* scheduler = kernel_state()->guest_scheduler();
++  const auto limit = std::chrono::steady_clock::now() + kStarterRunsOnLimit;
++  while (scheduler->IsRunningOn(starter_, starter_cpu_)) {
++    const int64_t now_ns = ThreadTimeNs(starter_clock_);
++    if (now_ns < 0 || now_ns - starter_time_ns_ >= kStarterRunsOnNs ||
++        std::chrono::steady_clock::now() >= limit) {
++      break;
++    }
++    xe::threading::Sleep(std::chrono::microseconds(50));
++  }
++}
+ 
+ const uint32_t XAPC::kSize;
+ const uint32_t XAPC::kDummyKernelRoutine;
+@@ -452,16 +491,11 @@ X_STATUS XThread::Create() {
+     // processor has been interrupted, by when its creator is back in its own
+     // code. Games rely on it, e.g. 575207D7 stores what the thread reads
+     // first right after the call returns.
+-    const XThread* creator = GetCurrentFiberThread();
+-    const bool starts_late =
+-        creator && creator->active_cpu() != cpu_index &&
+-        !(creation_params_.creation_flags & X_CREATE_SUSPENDED);
+-    fiber_ = xe::threading::Fiber::Create(fiber_params, [this, starts_late]() {
++    NoteStarter();
++    fiber_ = xe::threading::Fiber::Create(fiber_params, [this]() {
+       // Terminated before the first dispatch.
+       kernel_state()->guest_scheduler()->ExitIfTerminated();
+-      if (starts_late) {
+-        xe::threading::Sleep(kCrossCpuStartDelay);
+-      }
++      WaitForStarter();
+       running_ = true;
+       // Never returns: Execute() ends in Exit(), which hands us to the
+       // scheduler and yields to the dispatcher forever.
+@@ -1194,6 +1228,11 @@ X_STATUS XThread::Resume(uint32_t* out_suspend_count) {
+     *out_suspend_count = previous;
+   }
+   if (previous == 1) {
++    if (!running_) {
++      // One created suspended counts from here, and is often moved to another
++      // processor in between.
++      NoteStarter();
++    }
+     kernel_state()->guest_scheduler()->ResumeThread(this);
+   }
+   return X_STATUS_SUCCESS;
+@@ -1257,7 +1296,10 @@ X_STATUS XThread::Delay(uint32_t processor_mode, uint32_t alertable,
      // deadline, returning early on a user APC when alertable.
      auto* scheduler = kernel_state()->guest_scheduler();
      if (timeout_ms == 0) {
@@ -302,3 +415,22 @@ index 70b70026c4..ddacc419a9 100644
        return X_STATUS_SUCCESS;
      }
      uint64_t deadline = Clock::QueryHostUptimeMillis() + timeout_ms;
+diff --git a/src/xenia/kernel/xthread.h b/src/xenia/kernel/xthread.h
+index 8ec855268c..6f11a45c0d 100644
+--- a/src/xenia/kernel/xthread.h
++++ b/src/xenia/kernel/xthread.h
+@@ -848,6 +848,14 @@ class XThread : public XObject, public cpu::Thread {
+   // The fiber this thread runs on instead of its own host thread
+   // (cpu::Thread::thread_), which only a host-routine thread has.
+   std::unique_ptr<xe::threading::Fiber> fiber_;
++  // The thread that made this one ready to run for the first time, where, and
++  // how long its host thread had run by then.
++  void NoteStarter();
++  void WaitForStarter();
++  const XThread* starter_ = nullptr;
++  uint8_t starter_cpu_ = 0;
++  clockid_t starter_clock_ = {};
++  int64_t starter_time_ns_ = 0;
+   xe::threading::Fiber* active_fiber_ = nullptr;
+   std::unique_ptr<UserMode> user_mode_;
+   std::vector<ExceptionDispatch> exception_dispatches_;
