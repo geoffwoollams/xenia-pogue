@@ -1978,6 +1978,46 @@ index 1149d17336..2291c2c9b7 100644
  };
  
  }  // namespace vfs
+diff --git a/src/xenia/vfs/devices/xcontent_container_device.cc b/src/xenia/vfs/devices/xcontent_container_device.cc
+index e1c0647d90..3c1c989165 100644
+--- a/src/xenia/vfs/devices/xcontent_container_device.cc
++++ b/src/xenia/vfs/devices/xcontent_container_device.cc
+@@ -256,6 +256,21 @@ uint32_t XContentContainerDevice::LicenseMaskFromHeader(
+   return final_license;
+ }
+ 
++uint32_t XContentContainerDevice::public_license_mask() const {
++  // The first digits say whom a license is for, and these are for the media in
++  // the others.
++  constexpr uint64_t kMediaLicense = 0xE000;
++  uint32_t mask = 0;
++  for (const auto& license : header_->content_header.licenses) {
++    const uint64_t licensee = license.licensee_id;
++    if (licensee == UINT64_MAX ||
++        (licensee >> 48 == kMediaLicense && package_entry())) {
++      mask |= license.license_bits;
++    }
++  }
++  return mask;
++}
++
+ kernel::xam::XCONTENT_AGGREGATE_DATA XContentContainerDevice::content_header()
+     const {
+   return ContentDataFromHeader(*header_);
+diff --git a/src/xenia/vfs/devices/xcontent_container_device.h b/src/xenia/vfs/devices/xcontent_container_device.h
+index e3ff4453c7..10ae696782 100644
+--- a/src/xenia/vfs/devices/xcontent_container_device.h
++++ b/src/xenia/vfs/devices/xcontent_container_device.h
+@@ -89,6 +89,9 @@ class XContentContainerDevice : public Device {
+ 
+   kernel::xam::XCONTENT_AGGREGATE_DATA content_header() const;
+   uint32_t license_mask() const { return LicenseMaskFromHeader(*header_); }
++  // What the package grants to everyone who runs it from where it is: some
++  // of its licenses count only on a disc.
++  uint32_t public_license_mask() const;
+ 
+   const std::filesystem::path& GetHostPath() const { return host_path_; }
+   // The package's file on another device, null for a host file.
 diff --git a/src/xenia/vfs/devices/xcontent_devices/stfs_container_device.cc b/src/xenia/vfs/devices/xcontent_devices/stfs_container_device.cc
 index 8bb2e8aed9..ded19a47bd 100644
 --- a/src/xenia/vfs/devices/xcontent_devices/stfs_container_device.cc

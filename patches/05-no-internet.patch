@@ -1,8 +1,36 @@
 diff --git a/src/xenia/kernel/xam/xam_content.cc b/src/xenia/kernel/xam/xam_content.cc
-index 9d2760f6a1..e6a4b62234 100644
+index 9d2760f6a1..476fc27a2f 100644
 --- a/src/xenia/kernel/xam/xam_content.cc
 +++ b/src/xenia/kernel/xam/xam_content.cc
-@@ -942,16 +942,13 @@ dword_result_t XamSwapDisc_entry(
+@@ -49,6 +49,17 @@ namespace xe {
+ namespace kernel {
+ namespace xam {
+ 
++// What the package the title itself runs from grants to everyone, as the
++// packages on a disc of several titles do. Without it they are trials.
++static uint32_t TitlePackageLicense() {
++  if (kernel_state()->deployment_type_ != XDeploymentType::kDownload) {
++    return 0;
++  }
++  auto container = dynamic_cast<vfs::XContentContainerDevice*>(
++      kernel_state()->file_system()->GetDevice("\\Device\\Package_0"));
++  return container ? container->public_license_mask() : 0;
++}
++
+ dword_result_t XamContentGetLicenseMask_entry(lpdword_t mask_ptr,
+                                               lpvoid_t overlapped_ptr) {
+   if (!mask_ptr) {
+@@ -65,7 +76,8 @@ dword_result_t XamContentGetLicenseMask_entry(lpdword_t mask_ptr,
+       // Each bit in the mask represents a granted license. Available licenses
+       // seems to vary from game to game, but most appear to use bit 0 to
+       // indicate if the game is purchased or not.
+-      *mask_ptr = static_cast<uint32_t>(cvars::license_mask);
++      *mask_ptr = static_cast<uint32_t>(cvars::license_mask) |
++                  TitlePackageLicense();
+       result = X_ERROR_SUCCESS;
+     }
+ 
+@@ -942,16 +954,13 @@ dword_result_t XamSwapDisc_entry(
      filesystem->UnregisterDevice(mount_path);
    }
  
