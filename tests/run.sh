@@ -126,6 +126,11 @@ for value in on off; do
     XENIA_POGUE_DATA=$work "$bin/xenia-pogue" launch /nonexistent --set system_link=$value > /dev/null 2>&1
     [ $? = 1 ] || bad "system_link=$value"
 done
+"$bin/xenia-pogue" launch /nonexistent --set internet=maybe > /dev/null 2>&1; [ $? = 2 ] || bad "an internet setting that isn't on or off"
+for value in on off; do
+    XENIA_POGUE_DATA=$work "$bin/xenia-pogue" launch /nonexistent --set internet=$value > /dev/null 2>&1
+    [ $? = 1 ] || bad "internet=$value"
+done
 for value in on off; do
     XENIA_POGUE_DATA=$work "$bin/xenia-pogue" launch /nonexistent --only-players --set only_players=$value > /dev/null 2>&1
     [ $? = 1 ] || bad "only_players=$value"
@@ -144,9 +149,12 @@ for value in Abcdefghijklmnop "2 players" "Two  spaces" Zoë; do
     "$bin/xenia-pogue" launch /nonexistent --set player_name="$value" > /dev/null 2>&1; [ $? = 2 ] || bad "a name that no profile can have: $value"
 done
 "$bin/xenia-pogue" settings | python3 -c 'import json, sys
-assert {s["name"] for s in json.load(sys.stdin)} == {"system_link", "lan_peers", "only_players", "player_name"}' || bad "the settings"
+assert {s["name"] for s in json.load(sys.stdin)} == {"system_link", "internet", "lan_peers", "only_players", "player_name"}' || bad "the settings"
 mkdir "$work/files"
 unshare --map-current-user --keep-caps -n bash -c 'ip link set lo up; ip route add 224.0.0.0/4 dev lo; exec "$@"' - "$bin/xenia-pogue-files-test" "$work/files" || bad "damaged files"
+unshare --map-current-user --keep-caps -n bash -c 'ip link set lo up; exec "$@"' - timeout 60 tests/web.py "$bin"; status=$?
+if [ $status = 77 ]; then echo "(not tried: web requests, which needs openssl)"
+elif [ $status != 0 ]; then bad "web requests"; fi
 tests/players.py "$bin"; status=$?
 if [ $status = 77 ]; then echo "(not tried: a player each, which needs a C compiler and user namespaces)"
 elif [ $status != 0 ]; then bad "a player each"; fi

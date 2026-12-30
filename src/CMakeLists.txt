@@ -49,6 +49,11 @@ target_link_libraries(xenia-pogue-files-test PRIVATE ${XENIA_POGUE_LIBRARIES})
 target_link_options(xenia-pogue-files-test PRIVATE -static-libstdc++ -Wl,--gc-sections)
 xe_target_defaults(xenia-pogue-files-test)
 
+add_executable(xenia-pogue-web-test EXCLUDE_FROM_ALL ${CMAKE_CURRENT_LIST_DIR}/../tests/web.cc)
+target_link_libraries(xenia-pogue-web-test PRIVATE ${XENIA_POGUE_LIBRARIES})
+target_link_options(xenia-pogue-web-test PRIVATE -static-libstdc++ -Wl,--gc-sections)
+xe_target_defaults(xenia-pogue-web-test)
+
 add_executable(xenia-pogue-players-test EXCLUDE_FROM_ALL ${CMAKE_CURRENT_LIST_DIR}/../tests/players.cc
   ${CMAKE_CURRENT_LIST_DIR}/menu.cc ${CMAKE_CURRENT_LIST_DIR}/watch.cc ${CMAKE_CURRENT_LIST_DIR}/window.cc)
 target_link_libraries(xenia-pogue-players-test PRIVATE ${XENIA_POGUE_LIBRARIES})

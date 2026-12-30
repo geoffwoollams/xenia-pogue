@@ -90,7 +90,8 @@ constexpr char kUsage[] =
     "      --only-players       leaves every device that no --player names alone, and hears the others with another\n"
     "                           window in front\n"
     "      --windowed           starts in a window rather than fullscreen\n"
-    "      --set NAME=VALUE     system_link=off, lan_peers=ADDRESS,ADDRESS, player_name=NAME or one of xenia's own settings\n"
+    "      --set NAME=VALUE     system_link=off, internet=on, lan_peers=ADDRESS,ADDRESS, player_name=NAME or one of xenia's\n"
+    "                           own settings\n"
     "  xenia-pogue settings                     what --set takes besides xenia's own settings, as JSON\n"
     "  xenia-pogue version\n"
     "  xenia-pogue update                       gets the newest release and puts it in this one's place\n";
@@ -609,6 +610,7 @@ int PrintSettings() {
   constexpr Setting kSettings[] = {
       {"system_link", "on", nullptr,
        "Games with System Link find others on the networks this computer is on, VPNs too"},
+      {"internet", "off", nullptr, "Games can use the internet: their own servers, where there are still some"},
       {"lan_peers", "", "HOST[:PORT],...",
        "Where else to look for them: addresses or names, separated by commas, each with :PORT if it isn't 36020"},
       {"only_players", "off", nullptr,
@@ -702,6 +704,11 @@ int Main(std::vector<std::string> args) {
         return usage();
       }
       launch.settings.push_back(value.ends_with("on") ? "network_transport=tunnel" : "network_transport=off");
+    } else if (arg == "--set" && value.starts_with("internet=")) {
+      if (value != "internet=on" && value != "internet=off") {
+        return usage();
+      }
+      launch.settings.push_back(value.ends_with("on") ? "internet=true" : "internet=false");
     } else if (arg == "--set" && value.starts_with("only_players=")) {
       if (value != "only_players=on" && value != "only_players=off") {
         return usage();

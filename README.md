@@ -45,7 +45,7 @@ each, and choose System Link in its menu. A firewall has to let UDP ports 36020 
 - A game starts from Pogue or with one command, without menus or a launcher, and the resolution suits your graphics card.
 - System Link finds other computers on a local network or a VPN with nothing to set up, also between several copies on one computer, and
   each player has a name of their own.
-- Games are cut off from the internet.
+- Games are cut off from the internet unless you let one use it.
 - Repaired, among others: a graphics card lost as a match starts, wrong shapes drawn from reused geometry, and damaged achievement files,
   which are mended or kept aside.
 - Less waking of the processor: about a fifth fewer times a second while playing one game, and much fewer while paused.
