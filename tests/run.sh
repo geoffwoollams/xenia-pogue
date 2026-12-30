@@ -155,6 +155,7 @@ unshare --map-current-user --keep-caps -n bash -c 'ip link set lo up; ip route a
 unshare --map-current-user --keep-caps -n bash -c 'ip link set lo up; exec "$@"' - timeout 60 tests/web.py "$bin"; status=$?
 if [ $status = 77 ]; then echo "(not tried: web requests, which needs openssl)"
 elif [ $status != 0 ]; then bad "web requests"; fi
+tests/content.py "$bin" || bad "downloadable content"
 tests/players.py "$bin"; status=$?
 if [ $status = 77 ]; then echo "(not tried: a player each, which needs a C compiler and user namespaces)"
 elif [ $status != 0 ]; then bad "a player each"; fi

@@ -287,7 +287,7 @@ xe::XLanguage SystemLanguage() {
   return xe::XLanguage::kEnglish;
 }
 
-int PrintGames(const fs::path& given, const fs::path& icon_folder) {
+std::vector<Disc> Find(const fs::path& given) {
   std::error_code error;
   const fs::path path = fs::absolute(given, error);
   std::vector<Disc> found;
@@ -296,6 +296,20 @@ int PrintGames(const fs::path& given, const fs::path& icon_folder) {
   } else if (auto disc = ReadFile(path)) {
     found.push_back(std::move(*disc));
   }
+  return found;
+}
+
+std::vector<GameId> GamesAt(const fs::path& path) {
+  std::vector<GameId> all;
+  for (const Disc& disc : Find(path)) {
+    all.push_back({disc.title_id, disc.media_id});
+  }
+  return all;
+}
+
+int PrintGames(const fs::path& given, const fs::path& icon_folder) {
+  std::error_code error;
+  std::vector<Disc> found = Find(given);
   // The discs of a set are one game
   std::vector<std::vector<Disc>> games;
   for (Disc& disc : found) {

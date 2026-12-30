@@ -21,6 +21,7 @@
 #include <thread>
 #include <vector>
 
+#include "content.h"
 #include "finder.h"
 #include "games.h"
 #include "menu.h"
@@ -81,6 +82,12 @@ constexpr char kUsage[] =
     "\n"
     "  xenia-pogue info PATH [--icons FOLDER]   the games at PATH, as JSON\n"
     "  xenia-pogue patches TITLE_ID HASH        the patches for that build of a game, as JSON\n"
+    "  xenia-pogue content list PATH            the downloadable content and updates at PATH, as JSON\n"
+    "  xenia-pogue content installed [TITLE_ID] those that are installed\n"
+    "  xenia-pogue content install PATH         installs those at PATH: the files stay as they are\n"
+    "  xenia-pogue content remove TITLE_ID FILE removes an installed one\n"
+    "      --game GAME      with list and install: whether they fit the game there\n"
+    "      --progress       with install: how far it is\n"
     "  xenia-pogue controllers                  the controllers plugged in, as JSON\n"
     "  xenia-pogue launch PATH [OPTION...]      runs a game until it is closed\n"
     "      --title NAME         the window's title\n"
@@ -669,6 +676,10 @@ int Main(std::vector<std::string> args) {
   }
   if (command == "settings" && args.size() == 1) {
     return PrintSettings();
+  }
+  if (command == "content") {
+    const int status = Content({args.begin() + 1, args.end()});
+    return status < 0 ? usage() : status;
   }
   Launch launch;
   fs::path icons;

@@ -7,6 +7,7 @@ set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/names.c PROPERTIES
   OBJECT_DEPENDS ${CMAKE_CURRENT_LIST_DIR}/player_names.txt)
 add_executable(xenia-pogue
   ${CMAKE_CURRENT_LIST_DIR}/main.cc
+  ${CMAKE_CURRENT_LIST_DIR}/content.cc
   ${CMAKE_CURRENT_LIST_DIR}/finder.cc
   ${CMAKE_CURRENT_LIST_DIR}/peers.c
   ${CMAKE_CURRENT_LIST_DIR}/games.cc
