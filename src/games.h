@@ -15,6 +15,7 @@ xe::XLanguage SystemLanguage();
 void PrintError(const std::string& message);
 
 struct GameId {
+  std::filesystem::path path;
   uint32_t title_id;
   uint32_t media_id;
 };

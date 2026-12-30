@@ -302,7 +302,7 @@ std::vector<Disc> Find(const fs::path& given) {
 std::vector<GameId> GamesAt(const fs::path& path) {
   std::vector<GameId> all;
   for (const Disc& disc : Find(path)) {
-    all.push_back({disc.title_id, disc.media_id});
+    all.push_back({disc.path, disc.title_id, disc.media_id});
   }
   return all;
 }

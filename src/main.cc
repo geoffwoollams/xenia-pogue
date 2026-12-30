@@ -51,6 +51,7 @@
 #include "xenia/hid/sdl/sdl_hid.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xconfig.h"
+#include "xenia/kernel/xam/content_manager.h"
 #include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_state.h"
@@ -92,6 +93,7 @@ constexpr char kUsage[] =
     "  xenia-pogue launch PATH [OPTION...]      runs a game until it is closed\n"
     "      --title NAME         the window's title\n"
     "      --disc PATH          a disc of the game's set, in order; once for each\n"
+    "      --content PATH       downloadable content or an update, used from where it is; once for each\n"
     "      --patch NAME         turns a patch on\n"
     "      --player DEVICE=N    gives a controller's id, or keyboard, to player N; the rest are player 1's\n"
     "      --only-players       leaves every device that no --player names alone, and hears the others with another\n"
@@ -107,6 +109,7 @@ struct Launch {
   fs::path path;
   std::string title;
   std::vector<fs::path> discs;
+  std::vector<fs::path> content;
   std::string patches;
   std::string players;
   std::string lan_peers;
@@ -289,6 +292,11 @@ class Game {
     if (auto xam = emulator_->kernel_state()->GetKernelModule<xe::kernel::xam::XamModule>("xam.xex")) {
       xam->loader_data().host_path = launch_.path.string();
     }
+    std::vector<xe::kernel::xam::ContentManager::LoosePackage> packages;
+    for (Package& package : Packages(launch_.content)) {
+      packages.push_back({std::move(package.path), std::move(package.file), package.title_id, xe::XContentType(package.type)});
+    }
+    emulator_->kernel_state()->content_manager()->SetLoosePackages(std::move(packages));
     if (XFAILED(emulator_->SetupSubsystems())) {
       xe::FatalError("the graphics card or the sound could not be used");
     }
@@ -706,6 +714,8 @@ int Main(std::vector<std::string> args) {
       launch.title = value;
     } else if (arg == "--disc") {
       launch.discs.push_back(value);
+    } else if (arg == "--content") {
+      launch.content.push_back(value);
     } else if (arg == "--patch") {
       launch.patches += value + "\x1F";
     } else if (arg == "--player") {

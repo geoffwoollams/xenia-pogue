@@ -34,6 +34,7 @@
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/util/game_info_database.h"
 #include "xenia/kernel/util/xex2_util.h"
+#include "xenia/kernel/xam/content_manager.h"
 #include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/kernel/xam/xam_state.h"
 #include "xenia/kernel/xam/xdbf/gpd_info.h"
@@ -653,6 +654,53 @@ xe::kernel::KernelState* Console(const fs::path& data) {
   return emulator->kernel_state();
 }
 
+// Content a game is given from where it is
+void Loose(const fs::path& work) {
+  using xe::kernel::xam::XCONTENT_AGGREGATE_DATA;
+  const fs::path path = work / "any name.bin";
+  Bytes package = Package(0x4800, {1 + 1, 3, 4, 5, 0xFFFFFF});
+  std::fill(package.begin() + 0xC000, package.end(), uint8_t(0x5A));
+  Write(path, package);
+  Check("content where it is", [&] {
+    auto* kernel = Console(work / "loose");
+    auto* content = kernel->content_manager();
+    const auto type = xe::XContentType::kMarketplaceContent;
+    content->SetLoosePackages({{path, "ABCDEF", 0x12345678, type}, {work / "gone", "GONE", 0x12345678, type}});
+    const auto open = [&](const XCONTENT_AGGREGATE_DATA& data) {
+      uint32_t license = 0;
+      return content->OpenContent("DLC", 0x1234, data, license);
+    };
+    const auto listed = content->ListContent(1, 0, 0x12345678, type);
+    bool good = listed.size() == 1 && listed[0].file_name() == "ABCDEF" && content->ListContent(1, 0, 0x11111111, type).empty() &&
+                content->ListContent(1, 0x1234, 0x12345678, type).empty() && content->ListContent(1, 0, 0x12345678, xe::XContentType::kInstaller).empty();
+    if (!good) {
+      return false;
+    }
+    XCONTENT_AGGREGATE_DATA data = listed[0];
+    good = content->ContentExists(0x1234, data) && !open(data);
+    auto* files = kernel->file_system();
+    xe::vfs::Entry* entry = files->ResolvePath("DLC:\\file");
+    xe::vfs::File* file = nullptr;
+    Bytes read(0x4800);
+    size_t got = 0;
+    good = good && entry && !entry->Open(xe::vfs::FileAccess::kFileReadData, &file) && !file->ReadSync(read, 0, &got) && got == read.size() &&
+           read == Bytes(0x4800, 0x5A);
+    if (file) {
+      file->Destroy();
+    }
+    // Nothing a game asks for changes the player's file
+    Bytes thumbnail;
+    good = good && !content->CloseContent("DLC") && content->DeleteContent(0x1234, data) && content->TruncateContent(0x1234, data) &&
+           content->CreateContent("NEW", 0x1234, data) && content->SetContentThumbnail(0x1234, data, Bytes(10)) &&
+           content->GetContentThumbnail(0x1234, data, &thumbnail) && Read(path) == package;
+    data.set_file_name("GONE");
+    good = good && !content->ContentExists(0x1234, data) && open(data);
+    // One that is installed comes first
+    fs::create_directories(work / "loose/content/0000000000000000/12345678/00000002/abcdef");
+    return good && content->ListContent(1, 0, 0x12345678, type).size() == 1 && !open(listed[0]) && !files->ResolvePath("DLC:\\file");
+  });
+}
+
 void Profiles(const fs::path& work) {
   using xe::kernel::kDashboardID;
   xe::kernel::xam::GpdInfoTitle title(0x11111111);
@@ -828,6 +876,7 @@ int main(int argc, char** argv) {
   Replacing(work);
   Updates();
   Pausing();
+  Loose(work);
   Profiles(work);
   Sockets(work);
   std::printf("files: %d passed, %d failed\n", passed, failed);

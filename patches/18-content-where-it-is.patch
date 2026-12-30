@@ -1,0 +1,210 @@
+diff --git a/src/xenia/kernel/xam/content_manager.cc b/src/xenia/kernel/xam/content_manager.cc
+index 5ce904c071..504876a48d 100644
+--- a/src/xenia/kernel/xam/content_manager.cc
++++ b/src/xenia/kernel/xam/content_manager.cc
+@@ -418,6 +418,32 @@ static std::u16string PackageDisplayName(
+   return name.empty() ? file_name : name;
+ }
+ 
++void ContentManager::SetLoosePackages(std::vector<LoosePackage> packages) {
++  auto global_lock = global_critical_region_.Acquire();
++  loose_packages_ = std::move(packages);
++}
++
++const ContentManager::LoosePackage* ContentManager::FindLoosePackage(
++    const uint64_t xuid, const XCONTENT_AGGREGATE_DATA& data) const {
++  std::string file_name;
++  uint64_t used_xuid = 0;
++  if (loose_packages_.empty() || IsDiscContent(data) ||
++      ResolveStoredPackageName(xuid, data, file_name, used_xuid) || used_xuid) {
++    return nullptr;
++  }
++  const uint32_t title_id = data.title_id == kCurrentlyRunningTitleId
++                                ? kernel_state_->title_id()
++                                : uint32_t(data.title_id);
++  for (const LoosePackage& package : loose_packages_) {
++    if (package.title_id == title_id &&
++        package.content_type == data.content_type &&
++        xe::utf8::equal_case(package.file_name, file_name)) {
++      return &package;
++    }
++  }
++  return nullptr;
++}
++
+ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
+     const uint32_t device_id, const uint64_t xuid, const uint32_t title_id,
+     const XContentType content_type) const {
+@@ -473,6 +499,37 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
+       content_data.xuid = xuid;
+       result.emplace_back(std::move(content_data));
+     }
++
++    const uint32_t running_or_given = title_id == kCurrentlyRunningTitleId
++                                          ? kernel_state_->title_id()
++                                          : title_id;
++    for (const LoosePackage& package : loose_packages_) {
++      std::error_code ec;
++      if (xuid || package.title_id != running_or_given ||
++          package.content_type != content_type ||
++          std::any_of(result.begin(), result.end(),
++                      [&](const XCONTENT_AGGREGATE_DATA& other) {
++                        return xe::utf8::equal_case(other.file_name(),
++                                                    package.file_name);
++                      }) ||
++          !std::filesystem::is_regular_file(package.path, ec)) {
++        continue;
++      }
++      auto header =
++          vfs::XContentContainerDevice::ReadContainerHeader(package.path);
++      if (!header || !header->content_header.is_magic_valid()) {
++        continue;
++      }
++      XCONTENT_AGGREGATE_DATA content_data;
++      content_data.device_id = device_id;
++      content_data.content_type = content_type;
++      content_data.set_display_name(
++          PackageDisplayName(*header, xe::to_utf16(package.file_name)));
++      content_data.set_file_name(package.file_name);
++      content_data.title_id = title_id;
++      content_data.xuid = xuid;
++      result.emplace_back(std::move(content_data));
++    }
+   }
+   return result;
+ }
+@@ -528,12 +585,23 @@ std::vector<uint64_t> ContentManager::ListContentXuids() const {
+       result.push_back(xe::string_util::from_string<uint64_t>(name, true));
+     }
+   }
++  if (!loose_packages_.empty() &&
++      std::ranges::find(result, uint64_t(0)) == result.end()) {
++    result.push_back(0);
++  }
+   return result;
+ }
+ 
+ std::vector<uint32_t> ContentManager::ListContentTitleIds(
+     const uint32_t device_id, const uint64_t xuid) const {
+-  return ListHexFolders(device_id, xuid, std::nullopt);
++  std::vector<uint32_t> result = ListHexFolders(device_id, xuid, std::nullopt);
++  for (const LoosePackage& package : loose_packages_) {
++    if (!xuid && device_id != static_cast<uint32_t>(DummyDeviceId::ODD) &&
++        std::ranges::find(result, package.title_id) == result.end()) {
++      result.push_back(package.title_id);
++    }
++  }
++  return result;
+ }
+ 
+ std::vector<XContentType> ContentManager::ListContentTypes(
+@@ -543,6 +611,13 @@ std::vector<XContentType> ContentManager::ListContentTypes(
+   for (const uint32_t type : ListHexFolders(device_id, xuid, title_id)) {
+     result.push_back(static_cast<XContentType>(type));
+   }
++  for (const LoosePackage& package : loose_packages_) {
++    if (!xuid && device_id != static_cast<uint32_t>(DummyDeviceId::ODD) &&
++        package.title_id == title_id &&
++        std::ranges::find(result, package.content_type) == result.end()) {
++      result.push_back(package.content_type);
++    }
++  }
+   return result;
+ }
+ 
+@@ -744,6 +819,9 @@ X_RESULT ContentManager::CreatePackage(const uint64_t xuid,
+   if (FindLibraryTitle(kernel_state_->emulator(), data)) {
+     return X_ERROR_ACCESS_DENIED;
+   }
++  if (FindLoosePackage(xuid, data)) {
++    return X_ERROR_ALREADY_EXISTS;
++  }
+ 
+   std::filesystem::path package_path;
+   if (const X_RESULT result = ResolvePackagePath(xuid, data, package_path)) {
+@@ -944,7 +1022,9 @@ X_RESULT ContentManager::GetContentThumbnail(
+   auto global_lock = global_critical_region_.Acquire();
+ 
+   std::filesystem::path package_path;
+-  if (const X_RESULT result = ResolvePackagePath(xuid, data, package_path)) {
++  bool library = false;
++  if (const X_RESULT result =
++          ResolveReadPath(xuid, data, package_path, &library)) {
+     return result;
+   }
+   auto thumb_path = package_path / vfs::kPackageThumbnailFileName;
+@@ -964,7 +1044,7 @@ X_RESULT ContentManager::GetContentThumbnail(
+ 
+   // Upstream canary moves the thumbnail into the header file.
+   auto header = vfs::XContentContainerDevice::ReadContainerHeader(
+-      PackageHeaderPath(package_path));
++      library ? package_path : PackageHeaderPath(package_path));
+   if (!header || !header->content_header.is_magic_valid()) {
+     return X_ERROR_FILE_NOT_FOUND;
+   }
+@@ -1060,7 +1140,17 @@ X_RESULT ContentManager::ResolveReadPath(const uint64_t xuid,
+     path = std::move(title->path);
+     return X_ERROR_SUCCESS;
+   }
+-  return ResolvePackagePath(xuid, data, path);
++  const X_RESULT result = ResolvePackagePath(xuid, data, path);
++  std::error_code ec;
++  if (!result && !std::filesystem::exists(path, ec)) {
++    if (const LoosePackage* loose = FindLoosePackage(xuid, data)) {
++      path = loose->path;
++      if (library) {
++        *library = true;
++      }
++    }
++  }
++  return result;
+ }
+ 
+ // The header of content without one of its own to take the metadata from.
+@@ -1097,7 +1187,7 @@ X_RESULT ContentManager::GetContentMetadata(const uint64_t xuid,
+   if (title) {
+     package_path = title->path;
+   } else if (const X_RESULT result =
+-                 ResolvePackagePath(xuid, data, package_path)) {
++                 ResolveReadPath(xuid, data, package_path)) {
+     return result;
+   }
+   std::error_code ec;
+diff --git a/src/xenia/kernel/xam/content_manager.h b/src/xenia/kernel/xam/content_manager.h
+index 153693a68f..cd8dd181e3 100644
+--- a/src/xenia/kernel/xam/content_manager.h
++++ b/src/xenia/kernel/xam/content_manager.h
+@@ -264,6 +264,16 @@ class ContentManager {
+                  const std::filesystem::path& root_path);
+   ~ContentManager();
+ 
++  // A package that everybody has as if it was in the content folder, read from
++  // the file it is in, which is never written to.
++  struct LoosePackage {
++    std::filesystem::path path;
++    std::string file_name;
++    uint32_t title_id = 0;
++    XContentType content_type = XContentType::kInvalid;
++  };
++  void SetLoosePackages(std::vector<LoosePackage> packages);
++
+   std::vector<XCONTENT_AGGREGATE_DATA> ListContent(
+       const uint32_t device_id, const uint64_t xuid, const uint32_t title_id,
+       const XContentType content_type) const;
+@@ -376,6 +386,8 @@ class ContentManager {
+                            const XCONTENT_AGGREGATE_DATA& data,
+                            std::filesystem::path& path,
+                            bool* library = nullptr);
++  const LoosePackage* FindLoosePackage(
++      const uint64_t xuid, const XCONTENT_AGGREGATE_DATA& data) const;
+   std::string ResolveDiscPackageRoot(const uint64_t xuid, uint32_t title_id,
+                                      const XContentType content_type) const;
+   vfs::Entry* ResolveDiscPackage(const XCONTENT_AGGREGATE_DATA& data) const;
+@@ -396,6 +408,7 @@ class ContentManager {
+ 
+   KernelState* kernel_state_;
+   std::filesystem::path root_path_;
++  std::vector<LoosePackage> loose_packages_;
+ 
+   // TODO(benvanik): remove use of global lock, it's bad here!
+   xe::global_critical_region global_critical_region_;

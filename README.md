@@ -24,7 +24,9 @@ xenia-pogue launch "My Game.iso"
 It takes a disc image (`.iso`, `.zar`), a folder with a `default.xex` in it, or a Games on Demand or Xbox Live Arcade package.
 F11 or Alt+Enter goes in and out of full screen.
 
-Downloadable content and updates are installed for their game first: `xenia-pogue content install FILE`, or a folder with several.
+Downloadable content and updates are used from where they are, and never changed: `--content FILE` when a game is started, or a folder with several.
+`xenia-pogue content list` says what a file or folder has, and with `--game GAME` whether it fits that game.
+`xenia-pogue content install FILE` puts a copy on the console's hard disk instead, for every start.
 `xenia-pogue content installed` shows them, and `xenia-pogue content remove` takes one away again. In Pogue, drop them on the window.
 
 `xenia-pogue update` gets the newest release and puts it in place of this one; saves and settings stay. Pogue updates

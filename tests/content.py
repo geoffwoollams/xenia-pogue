@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Installs made-up downloadable content and updates, without a game. Run by tests/run.sh.
 usage: tests/content.py FOLDER_WITH_XENIA-POGUE"""
-import json, os, struct, subprocess, sys, tempfile
+import hashlib, json, os, struct, subprocess, sys, tempfile
 from pathlib import Path
 
 work = tempfile.TemporaryDirectory()
 root = Path(work.name)
-program = Path(sys.argv[1]).resolve() / "xenia-pogue"
+program_path = Path(sys.argv[1]).resolve() / "xenia-pogue"
 data = root / "data"
 everybodys = data / "content/0000000000000000"
 failed = 0
@@ -20,11 +20,11 @@ def check(what, good, said=""):
 
 
 def run(*args):
-    done = subprocess.run([program, "content", *map(str, args)], capture_output=True, text=True, env={**os.environ, "XENIA_POGUE_DATA": str(data)})
+    done = subprocess.run([program_path, "content", *map(str, args)], capture_output=True, text=True, env={**os.environ, "XENIA_POGUE_DATA": str(data)})
     return done.returncode, done.stdout, done.stderr
 
 
-def package(name, kind=2, title=0x12345678, media=7, content_id=b"\1" * 20, blocks=3, words="Extra", magic=b"LIVE"):
+def package(name, kind=2, title=0x12345678, media=7, content_id=b"\1" * 20, blocks=3, words="Extra", magic=b"LIVE", inside=("file", b"")):
     p = bytearray(0xB000 + 0x1000 * blocks)
     p[0:4] = magic
     p[0x32C:0x340] = content_id
@@ -39,8 +39,9 @@ def package(name, kind=2, title=0x12345678, media=7, content_id=b"\1" * 20, bloc
     # the list of blocks, then the list of files with one file in it
     for i in range(blocks):
         p[0xA000 + 0x18 * i + 0x15:0xA000 + 0x18 * i + 0x18] = (i + 1 if 0 < i < blocks - 1 else 0xFFFFFF).to_bytes(3, "big")
-    p[0xB000:0xB004] = b"file"
-    p[0xB028] = 4
+    p[0xB000:0xB000 + len(inside[0])] = inside[0].encode()
+    p[0xB028] = len(inside[0])
+    p[0xC000:0xC000 + len(inside[1])] = inside[1]
     p[0xB029:0xB02C] = p[0xB02C:0xB02F] = (blocks - 1).to_bytes(3, "little")
     p[0xB02F:0xB032] = (1).to_bytes(3, "little")
     p[0xB032:0xB034] = b"\xff\xff"
@@ -82,6 +83,30 @@ game = root / "in/a game"
 fits = lambda f, g: [(i["fits"], i["why"]) for i in json.loads(run("list", f, "--game", g)[1])]
 check("for a game", fits(extra, game) == [("yes", "")] and fits(update, game) == [("yes", "")])
 check("for another edition", fits(package("edition", kind=0xB0000, media=8), game) == [("unknown", "another-edition")])
+
+# the game's program says whether it takes an update that was made for another edition
+def program(signature, options):
+    p = bytearray(0x600)
+    struct.pack_into(">4sIIIII", p, 0, b"XEX2", 1, 0x600, 0, 0x200, len(options))
+    at = 0x400
+    for i, (key, data) in enumerate(options):
+        struct.pack_into(">II", p, 0x18 + 8 * i, key, at)
+        p[at:at + len(data)] = data
+        at += len(data)
+    p[0x208:0x308] = signature
+    return bytes(p)
+
+
+signature = bytes(range(256))
+(root / "unpacked").mkdir()
+(root / "unpacked/default.xex").write_bytes(program(signature, [(0x40006, struct.pack(">IIIIBBBBI", 7, 1, 1, 0x12345678, 0, 0, 1, 1, 0))]))
+package("unpacked/DLC/more")
+package("unpacked/content/0000000000000000/12345678/00000002/its own")
+check("beside a game's program", [Path(f["path"]).name for f in json.loads(run("list", root / "unpacked")[1])] == ["more"])
+for name, words, expected in (("made", signature, ("yes", "")), ("other", b"\3" * 256, ("no", "another-edition"))):
+    delta = struct.pack(">III20s16s", 0x58, 0x100, 1, hashlib.sha1(words).digest(), b"").ljust(0x58, b"\0")
+    one = package("updates/" + name, kind=0xB0000, media=8, inside=("default.xexp", program(b"\4" * 256, [(0x5FF, delta)])))
+    check("an update for another edition", fits(one, root / "unpacked") == [expected], fits(one, root / "unpacked"))
 stranger = package("stranger", title=0x11111111)
 check("for another game", fits(stranger, game) == [("no", "another-game")] and run("install", stranger, "--game", game)[0] == 1 and
       not (everybodys / "11111111").exists())
@@ -113,6 +138,8 @@ for wrong in ("../00000001", "", ".", "00000001"):
     check("only what is installed is removed", run("remove", "12345678", wrong)[0] == 1)
 check("removed", run("remove", "12345678", file)[0] == 0 and not place.parent.exists() and run("remove", "12345678", file)[0] == 1)
 check("a save stays", run("remove", "12345678", other)[0] == 0 and [p.name for p in (everybodys / "12345678").iterdir()] == ["00000001"])
+done = subprocess.run([program_path, "launch", "/nonexistent", "--content", str(extra)], capture_output=True, env={**os.environ, "XENIA_POGUE_DATA": str(data)})
+check("content for a game that isn't there", done.returncode == 1)
 for wrong in ((), ("list",), ("install",), ("remove", "12345678"), ("remove", "../../..", "x"), ("installed", "x"), ("other", "x"), ("list", "x", "--what")):
     check("a wrong call", run(*wrong)[0] == 2, wrong)
 

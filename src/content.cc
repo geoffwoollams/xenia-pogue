@@ -2,6 +2,7 @@
 
 #include <fcntl.h>
 #include <linux/fs.h>
+#include <strings.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
@@ -18,11 +19,19 @@
 
 #include "games.h"
 #include "third_party/fmt/include/fmt/format.h"
+#include "third_party/mbedtls/include/mbedtls/sha1.h"
 #include "third_party/rapidjson/include/rapidjson/prettywriter.h"
 #include "third_party/rapidjson/include/rapidjson/stringbuffer.h"
 #include "third_party/utfcpp/source/utf8.h"
+#include "xenia/base/logging.h"
 #include "xenia/base/math.h"
+#include "xenia/cpu/xex_module.h"
+#include "xenia/vfs/devices/disc_image_device.h"
+#include "xenia/vfs/devices/disc_zarchive_device.h"
+#include "xenia/vfs/devices/host_path_device.h"
 #include "xenia/vfs/devices/xcontent_container_device.h"
+#include "xenia/vfs/entry.h"
+#include "xenia/vfs/file.h"
 #include "xenia/vfs/stfs_metadata.h"
 
 namespace fs = std::filesystem;
@@ -128,6 +137,10 @@ void Search(const fs::path& folder, int depth, std::vector<Item>& found) {
   }
   std::sort(files.begin(), files.end());
   std::sort(folders.begin(), folders.end());
+  if (fs::exists(folder / "default.xex", error)) {
+    // A disc's own content, which the game finds there by itself
+    std::erase_if(folders, [](const fs::path& f) { return !strcasecmp(f.filename().c_str(), "content"); });
+  }
   for (const fs::path& file : files) {
     if (auto item = ReadItem(file)) {
       found.push_back(std::move(*item));
@@ -193,6 +206,73 @@ void Add(Json& json, const char* key, const std::string& text) {
   json.String(value.c_str(), rapidjson::SizeType(value.size()));
 }
 
+// The headers of a program on a disc or in a package
+std::vector<uint8_t> HeadersOf(std::unique_ptr<xe::vfs::Device> device, const char* name) {
+  xe::vfs::File* file = nullptr;
+  if (!device || !device->Initialize()) {
+    return {};
+  }
+  xe::vfs::Entry* entry = device->ResolvePath(name);
+  if (!entry || entry->Open(xe::vfs::FileAccess::kFileReadData, &file)) {
+    return {};
+  }
+  std::vector<uint8_t> data(sizeof(xe::xex2_header));
+  const auto read = [&] {
+    size_t got = 0;
+    return !file->ReadSync(data, 0, &got) && got == data.size();
+  };
+  bool good = read();
+  if (good) {
+    const auto* header = reinterpret_cast<const xe::xex2_header*>(data.data());
+    const uint32_t size = header->header_size;
+    good = header->magic == xe::cpu::kXEX2Signature && size >= sizeof(xe::xex2_header) && size <= entry->size();
+    if (good) {
+      data.resize(size);
+      good = read();
+    }
+  }
+  file->Destroy();
+  return good ? data : std::vector<uint8_t>{};
+}
+
+std::vector<uint8_t> GameHeaders(const fs::path& path) {
+  std::string extension = path.extension().string();
+  std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return std::tolower(c); });
+  if (extension == ".xex") {
+    return HeadersOf(std::make_unique<xe::vfs::HostPathDevice>("", path.parent_path(), true), path.filename().c_str());
+  }
+  if (extension == ".iso") {
+    return HeadersOf(std::make_unique<xe::vfs::DiscImageDevice>("", path), "default.xex");
+  }
+  if (extension == ".zar") {
+    return HeadersOf(std::make_unique<xe::vfs::DiscZarchiveDevice>("", path), "default.xex");
+  }
+  return HeadersOf(Device::CreateContentDevice("", path), "default.xex");
+}
+
+// Whether the game's program takes this update, in the way that is decided when it starts. Nothing where that can't be told
+std::optional<bool> Takes(const GameId& game, const Item& update) try {
+  const std::vector<uint8_t> patch = HeadersOf(Device::CreateContentDevice("", update.path), "default.xexp");
+  const std::vector<uint8_t> program = patch.empty() ? patch : GameHeaders(game.path);
+  if (program.empty()) {
+    return {};
+  }
+  const size_t signature = reinterpret_cast<const xe::xex2_header*>(program.data())->security_offset + offsetof(xe::xex2_security_info, rsa_signature);
+  xe::xex2_opt_delta_patch_descriptor* about = nullptr;
+  const auto* header = reinterpret_cast<const xe::xex2_header*>(patch.data());
+  if (signature + 0x100 > program.size() || offsetof(xe::xex2_header, headers) + size_t(header->header_count) * sizeof(xe::xex2_opt_header) > patch.size() ||
+      !xe::cpu::XexModule::GetOptHeader(header, XEX_HEADER_DELTA_PATCH_DESCRIPTOR, &about) || !about ||
+      size_t(reinterpret_cast<const uint8_t*>(about) - patch.data()) + sizeof(*about) > patch.size()) {
+    return {};
+  }
+  uint8_t digest[0x14];
+  mbedtls_sha1(program.data() + signature, 0x100, digest);
+  return !std::memcmp(digest, about->digest_source, sizeof(digest)) || xe::cpu::XexModule::PatchKeyFits(program, patch, false) ||
+         xe::cpu::XexModule::PatchKeyFits(program, patch, true);
+} catch (const std::exception&) {
+  return {};
+}
+
 void Print(const std::vector<Item>& items, const std::optional<std::vector<GameId>>& games) {
   rapidjson::StringBuffer out;
   Json json(out);
@@ -222,8 +302,13 @@ void Print(const std::vector<Item>& items, const std::optional<std::vector<GameI
                  std::any_of(games->begin(), games->end(), [&](const GameId& game) { return same(game) && game.media_id == item.media_id; })) {
         fits = "yes";
       } else {
-        // It is tried all the same, and used if the game's program takes it
-        why = "another-edition";
+        // Made for another edition, which some updates fit all the same
+        fits = "no";
+        for (const GameId& game : *games) {
+          const auto takes = same(game) ? Takes(game, item) : false;
+          fits = takes.value_or(false) || !std::strcmp(fits, "yes") ? "yes" : !takes ? "unknown" : fits;
+        }
+        why = std::strcmp(fits, "yes") ? "another-edition" : "";
       }
     }
     Add(json, "fits", fits);
@@ -375,6 +460,26 @@ int Remove(const std::string& title, const std::string& file) {
 }
 
 }  // namespace
+
+std::vector<Package> Packages(const std::vector<fs::path>& paths) {
+  std::vector<Package> all;
+  for (const fs::path& path : paths) {
+    const std::vector<Item> found = At(path);
+    if (found.empty()) {
+      XELOGW("No downloadable content or update at {}", xe::strip_pii(xe::path_to_utf8(path)));
+    }
+    for (const Item& item : found) {
+      const auto device = item.whole ? Device::CreateContentDevice("", item.path) : nullptr;
+      if (!device || !device->Initialize()) {
+        XELOGW("Left out, as it is damaged or incomplete: {}", xe::strip_pii(xe::path_to_utf8(item.path)));
+        continue;
+      }
+      XELOGI("Used where it is: {} ({:08X}, {:08X}/{})", xe::strip_pii(xe::path_to_utf8(item.path)), item.title_id, item.type, item.file);
+      all.push_back({item.path, item.file, item.title_id, item.type});
+    }
+  }
+  return all;
+}
 
 int Content(const std::vector<std::string>& args) {
   std::vector<std::string> rest;
