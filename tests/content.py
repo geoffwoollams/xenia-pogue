@@ -62,6 +62,10 @@ status, out, said = run("list", root / "in")
 found = json.loads(out)
 check("what is there", status == 0 and [(f["kind"], f["title_id"], f["name"], f["game"], f["file"], f["whole"], f["installed"], f["fits"]) for f in found] == [
     ("dlc", "12345678", "Zoë's pack", "Game", file, True, False, "unknown"), ("update", "12345678", "Extra", "Game", other, True, False, "unknown")], out + said)
+deepest = "/".join(["deep/1"] + [str(i) for i in range(2, 13)])
+package(f"{deepest}/found")
+package(f"{deepest}/13/too deep")
+check("how deep it looks", [Path(f["path"]).name for f in json.loads(run("list", root / "deep")[1])] == ["found"])
 check("nothing there", run("list", root / "none")[:2] == (0, "[]\n") and run("install", root / "none")[0] == 1)
 
 status, out, said = run("install", root / "in", "--progress")

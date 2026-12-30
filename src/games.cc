@@ -157,7 +157,7 @@ void Search(const fs::path& folder, int depth, std::vector<Disc>& found) {
       }
     }
   }
-  if (depth < 8) {
+  if (depth < 12) {
     for (const fs::path& next : folders) {
       Search(next, depth + 1, found);
     }
