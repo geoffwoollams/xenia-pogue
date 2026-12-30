@@ -24,7 +24,7 @@ def run(*args):
     return done.returncode, done.stdout, done.stderr
 
 
-def package(name, kind=2, title=0x12345678, media=7, content_id=b"\1" * 20, blocks=3, words="Extra", magic=b"LIVE", inside=("file", b"")):
+def package(name, kind=2, title=0x12345678, media=7, content_id=b"\1" * 20, blocks=3, words="Extra", magic=b"LIVE", inside=("file", b""), disc=(0, 0)):
     p = bytearray(0xB000 + 0x1000 * blocks)
     p[0:4] = magic
     p[0x32C:0x340] = content_id
@@ -32,6 +32,7 @@ def package(name, kind=2, title=0x12345678, media=7, content_id=b"\1" * 20, bloc
     struct.pack_into(">Q", p, 0x34C, len(p) - 0xA000)
     struct.pack_into(">I", p, 0x354, media)
     struct.pack_into(">I", p, 0x360, title)
+    p[0x366:0x368] = bytes(disc)
     p[0x379:0x37F] = bytes([0x24, 0, 1, 1, 0, 0])
     struct.pack_into(">I", p, 0x379 + 0x1C, blocks)
     p[0x411:0x411 + 2 * len(words)] = words.encode("utf-16-be")
@@ -66,6 +67,11 @@ deepest = "/".join(["deep/1"] + [str(i) for i in range(2, 13)])
 package(f"{deepest}/found")
 package(f"{deepest}/13/too deep")
 check("how deep it looks", [Path(f["path"]).name for f in json.loads(run("list", root / "deep")[1])] == ["found"])
+for name, media, disc in [("one", 1, (1, 1)), ("other", 2, (1, 1)), ("first", 3, (1, 2)), ("second", 4, (2, 2)), ("old", 5, (0, 0))]:
+    package(f"discs/{name}", kind=0x7000, media=media, disc=disc)
+done = subprocess.run([program_path, "info", str(root / "discs")], capture_output=True, text=True, env={**os.environ, "XENIA_POGUE_DATA": str(data)})
+games = {tuple(Path(d).name for d in g["discs"]): (g["disc_numbers"], g["disc_count"]) for g in json.loads(done.stdout)}
+check("games with one id, and one on two discs", games == {("one",): ([1], 1), ("other",): ([1], 1), ("first", "second"): ([1, 2], 2), ("old",): ([0], 0)}, done.stdout)
 check("nothing there", run("list", root / "none")[:2] == (0, "[]\n") and run("install", root / "none")[0] == 1)
 
 status, out, said = run("install", root / "in", "--progress")

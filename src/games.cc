@@ -349,7 +349,8 @@ int PrintGames(const fs::path& given, const fs::path& icon_folder) {
     const std::vector<uint8_t>& icon = program.icon.empty() ? first.icon : program.icon;
     if (!icon_folder.empty() && !icon.empty()) {
       fs::create_directories(icon_folder, error);
-      const fs::path file = icon_folder / fmt::format("{:08X}.png", first.title_id);
+      // (two games can have one title id)
+      const fs::path file = icon_folder / fmt::format("{:08X}-{:08X}.png", first.title_id, first.media_id);
       std::ofstream image(file, std::ios::binary);
       if (image.write(reinterpret_cast<const char*>(icon.data()), std::streamsize(icon.size())).flush()) {
         Add(json, "icon", file.string());
@@ -361,6 +362,15 @@ int PrintGames(const fs::path& given, const fs::path& icon_folder) {
       json.String(disc.path.c_str());
     }
     json.EndArray();
+    // Which disc each of them is: 0 for a game that doesn't say
+    json.Key("disc_numbers");
+    json.StartArray();
+    for (const Disc& disc : game) {
+      json.Uint(disc.number);
+    }
+    json.EndArray();
+    json.Key("disc_count");
+    json.Uint(first.count);
     json.EndObject();
   }
   json.EndArray();
