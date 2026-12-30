@@ -138,7 +138,7 @@ index 6362a9468e..07cb3e2015 100644
        // A lookup blocks for as long as the resolver takes.
        kernel_state()->RunBlockingIo(
 diff --git a/src/xenia/kernel/xam/xam_ui.cc b/src/xenia/kernel/xam/xam_ui.cc
-index e115bbb759..46e2d8e22a 100644
+index e115bbb759..50889321e2 100644
 --- a/src/xenia/kernel/xam/xam_ui.cc
 +++ b/src/xenia/kernel/xam/xam_ui.cc
 @@ -20,11 +20,11 @@
@@ -170,7 +170,24 @@ index e115bbb759..46e2d8e22a 100644
  #include "xenia/kernel/xam/ui/game_achievements_ui.h"
  #include "xenia/kernel/xam/ui/passcode_ui.h"
  #include "xenia/kernel/xam/ui/signin_ui.h"
-@@ -257,8 +256,12 @@ std::string KeyboardInputDialog::GetLogResult() const {
+@@ -189,11 +188,12 @@ X_RESULT xeXamDispatchDialogEx(
+   }
+ }
+ 
+-X_RESULT xeXamDispatchWithoutDialog(std::function<X_RESULT()> run_callback,
+-                                    uint32_t overlapped) {
+-  auto pre = []() {
++X_RESULT xeXamDispatchWithoutDialog(
++    std::function<X_RESULT()> run_callback, uint32_t overlapped,
++    std::chrono::milliseconds delay = std::chrono::milliseconds(25)) {
++  auto pre = [delay]() {
+     kernel_state()->BroadcastNotification(kXNotificationSystemUI, true);
+-    xe::threading::Sleep(std::chrono::milliseconds(25));
++    xe::threading::Sleep(delay);
+   };
+   auto post = []() {
+     kernel_state()->RunDelayed(kUIDelayMillis, []() {
+@@ -257,8 +257,12 @@ std::string KeyboardInputDialog::GetLogResult() const {
  }
  
  void MessageBoxDialog::OnDraw(ImGuiIO& io) {
@@ -184,7 +201,7 @@ index e115bbb759..46e2d8e22a 100644
      has_opened_ = true;
    }
  
-@@ -269,7 +272,7 @@ void MessageBoxDialog::OnDraw(ImGuiIO& io) {
+@@ -269,7 +273,7 @@ void MessageBoxDialog::OnDraw(ImGuiIO& io) {
    ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 30.0f, 0.0f),
                             ImGuiCond_Always);
  
@@ -193,7 +210,7 @@ index e115bbb759..46e2d8e22a 100644
                               ImGuiWindowFlags_AlwaysAutoResize)) {
      // Handle keyboard escape or gamepad B/Back to cancel
      if (ImGui::IsKeyPressed(ImGuiKey_Escape) || ShouldCloseFromGamepad()) {
-@@ -279,12 +282,12 @@ void MessageBoxDialog::OnDraw(ImGuiIO& io) {
+@@ -279,12 +283,12 @@ void MessageBoxDialog::OnDraw(ImGuiIO& io) {
      }
  
      if (description_.size()) {
@@ -208,7 +225,7 @@ index e115bbb759..46e2d8e22a 100644
          chosen_button_ = static_cast<uint32_t>(i);
          ImGui::CloseCurrentPopup();
          Close();
-@@ -393,7 +396,7 @@ void KeyboardInputDialog::OnDraw(ImGuiIO& io) {
+@@ -393,7 +397,7 @@ void KeyboardInputDialog::OnDraw(ImGuiIO& io) {
          LimitKeyboardText, &max_chars_);
      // Context menu for paste functionality
      if (ImGui::BeginPopupContextItem("input_context_menu")) {
@@ -217,7 +234,7 @@ index e115bbb759..46e2d8e22a 100644
          if (const char* clipboard = ImGui::GetClipboardText()) {
            CopyText(clipboard);
          }
-@@ -410,7 +413,7 @@ void KeyboardInputDialog::OnDraw(ImGuiIO& io) {
+@@ -410,7 +414,7 @@ void KeyboardInputDialog::OnDraw(ImGuiIO& io) {
      }
  
      // OK button
@@ -226,7 +243,7 @@ index e115bbb759..46e2d8e22a 100644
        text_ = text_buffer_.data();
        cancelled_ = false;
        ImGui::CloseCurrentPopup();
-@@ -421,7 +424,7 @@ void KeyboardInputDialog::OnDraw(ImGuiIO& io) {
+@@ -421,7 +425,7 @@ void KeyboardInputDialog::OnDraw(ImGuiIO& io) {
      ImGui::SameLine();
  
      // Cancel button
@@ -235,7 +252,27 @@ index e115bbb759..46e2d8e22a 100644
        text_ = "";
        cancelled_ = true;
        ImGui::CloseCurrentPopup();
-@@ -758,10 +761,9 @@ dword_result_t XamShowNuiDeviceSelectorUI_entry(
+@@ -691,7 +695,9 @@ dword_result_t XamShowDeviceSelectorUI_entry(
+   std::vector<const DummyDeviceInfo*> devices = ListStorageDevices();
+ 
+   if (!cvars::storage_selection_dialog) {
+-    // Default to the first storage device (HDD).
++    // Default to the first storage device (HDD). As late as if there had been a
++    // window: some titles look for the answer before they have noted, a frame
++    // or two after asking, that they wait for one, and then miss it for good.
+     return xeXamDispatchWithoutDialog(
+         [device_id_ptr, devices]() -> X_RESULT {
+           if (devices.empty()) {
+@@ -702,7 +708,7 @@ dword_result_t XamShowDeviceSelectorUI_entry(
+           *device_id_ptr = static_cast<uint32_t>(device_info->device_id);
+           return X_ERROR_SUCCESS;
+         },
+-        overlapped);
++        overlapped, kUIDelayMillis);
+   }
+ 
+   auto close = [device_id_ptr, devices](MessageBoxDialog* dialog) -> X_RESULT {
+@@ -758,10 +764,9 @@ dword_result_t XamShowNuiDeviceSelectorUI_entry(
  }
  DECLARE_XAM_EXPORT1(XamShowNuiDeviceSelectorUI, kUI, kSketchy);
  
@@ -248,7 +285,7 @@ index e115bbb759..46e2d8e22a 100644
  
  void XamShowDirtyDiscErrorUI_entry(dword_t user_index,
                                     const ppc_context_t& context) {
-@@ -775,7 +777,8 @@ void XamShowDirtyDiscErrorUI_entry(dword_t user_index,
+@@ -775,7 +780,8 @@ void XamShowDirtyDiscErrorUI_entry(dword_t user_index,
        [&]() {
          return new MessageBoxDialog(imgui_drawer, input_system,
                                      kDiscReadErrorTitle,
@@ -258,7 +295,7 @@ index e115bbb759..46e2d8e22a 100644
        },
        [](MessageBoxDialog*) -> X_RESULT { return X_ERROR_SUCCESS; }, 0);
    // Does not return.
-@@ -797,7 +800,8 @@ dword_result_t XamShowNuiDirtyDiscErrorUI_entry(dword_t tracking_id) {
+@@ -797,7 +803,8 @@ dword_result_t XamShowNuiDirtyDiscErrorUI_entry(dword_t tracking_id) {
        [&]() {
          return new MessageBoxDialog(imgui_drawer, input_system,
                                      kDiscReadErrorTitle,
@@ -268,7 +305,7 @@ index e115bbb759..46e2d8e22a 100644
        },
        [](MessageBoxDialog*) -> X_RESULT { return X_ERROR_SUCCESS; }, 0);
    return X_ERROR_SUCCESS;
-@@ -860,74 +864,9 @@ dword_result_t XamShowMarketplaceUIEx_entry(dword_t user_index, dword_t ui_type,
+@@ -860,74 +867,9 @@ dword_result_t XamShowMarketplaceUIEx_entry(dword_t user_index, dword_t ui_type,
    };
  
    std::string title = "Xbox Marketplace";
@@ -344,7 +381,7 @@ index e115bbb759..46e2d8e22a 100644
    switch (ui_type) {
      case X_MARKETPLACE_ENTRYPOINT::ContentList:
      default:
-@@ -936,9 +875,7 @@ dword_result_t XamShowMarketplaceUIEx_entry(dword_t user_index, dword_t ui_type,
+@@ -936,9 +878,7 @@ dword_result_t XamShowMarketplaceUIEx_entry(dword_t user_index, dword_t ui_type,
      case X_MARKETPLACE_ENTRYPOINT::ContentItem:
        if (is_xbla_unlock_offer) {
          desc +=
@@ -355,7 +392,7 @@ index e115bbb759..46e2d8e22a 100644
          buttons.push_back("Yes");
          buttons.push_back("No");
        } else {
-@@ -953,7 +890,7 @@ dword_result_t XamShowMarketplaceUIEx_entry(dword_t user_index, dword_t ui_type,
+@@ -953,7 +893,7 @@ dword_result_t XamShowMarketplaceUIEx_entry(dword_t user_index, dword_t ui_type,
    return xeXamDispatchDialogAsync<MessageBoxDialog>(
        [&]() {
          return new MessageBoxDialog(imgui_drawer, input_system, title, desc,
@@ -364,13 +401,14 @@ index e115bbb759..46e2d8e22a 100644
        },
        close);
  }
-@@ -999,31 +936,14 @@ dword_result_t XamShowMarketplaceDownloadItemsUI_entry(
+@@ -999,31 +939,14 @@ dword_result_t XamShowMarketplaceDownloadItemsUI_entry(
    };
  
    std::string title = "Xbox Marketplace";
 -  std::string desc = "";
 -  cxxopts::OptionNames buttons = {"OK"};
--
++  const cxxopts::OptionNames buttons = {"OK"};
+ 
 -  switch (ui_type) {
 -    case X_MARKETPLACE_DOWNLOAD_ITEMS_ENTRYPOINTS::FREEITEMS:
 -      desc =
@@ -384,8 +422,7 @@ index e115bbb759..46e2d8e22a 100644
 -    default:
 -      return X_ERROR_INVALID_PARAMETER;
 -  }
-+  const cxxopts::OptionNames buttons = {"OK"};
- 
+-
 -  for (uint32_t i = 0; i < num_offers; i++) {
 -    desc += fmt::format("\n0x{:16X}", offers[i].get());
 +  if (ui_type != X_MARKETPLACE_DOWNLOAD_ITEMS_ENTRYPOINTS::FREEITEMS &&
@@ -401,7 +438,7 @@ index e115bbb759..46e2d8e22a 100644
  
    const Emulator* emulator = kernel_state()->emulator();
    xe::ui::ImGuiDrawer* imgui_drawer = emulator->imgui_drawer();
-@@ -1031,7 +951,7 @@ dword_result_t XamShowMarketplaceDownloadItemsUI_entry(
+@@ -1031,7 +954,7 @@ dword_result_t XamShowMarketplaceDownloadItemsUI_entry(
    return xeXamDispatchDialog<MessageBoxDialog>(
        [&]() {
          return new MessageBoxDialog(imgui_drawer, input_system, title, desc,
@@ -410,7 +447,7 @@ index e115bbb759..46e2d8e22a 100644
        },
        close, overlapped);
  }
-@@ -1171,13 +1091,10 @@ bool xeDrawProfileContent(xe::ui::ImGuiDrawer* imgui_drawer,
+@@ -1171,13 +1094,10 @@ bool xeDrawProfileContent(xe::ui::ImGuiDrawer* imgui_drawer,
      ImGui::BeginGroup();
      {
        ImGui::TextUnformatted(
@@ -426,7 +463,7 @@ index e115bbb759..46e2d8e22a 100644
        }
      }
      ImGui::EndGroup();
-@@ -1354,34 +1271,9 @@ dword_result_t XamShowAchievementsUI_entry(dword_t user_index,
+@@ -1354,34 +1274,9 @@ dword_result_t XamShowAchievementsUI_entry(dword_t user_index,
  }
  DECLARE_XAM_EXPORT1(XamShowAchievementsUI, kUserProfiles, kImplemented);
  
@@ -463,7 +500,7 @@ index e115bbb759..46e2d8e22a 100644
  }
  DECLARE_XAM_EXPORT1(XamShowFriendsUI, kUserProfiles, kImplemented);
  
-@@ -1389,26 +1281,7 @@ dword_result_t XamShowGameInviteUI_entry(dword_t user_index,
+@@ -1389,26 +1284,7 @@ dword_result_t XamShowGameInviteUI_entry(dword_t user_index,
                                           lpqword_t recipients_ptr,
                                           dword_t recipient_count,
                                           lpu16string_t text_ptr) {
@@ -491,7 +528,7 @@ index e115bbb759..46e2d8e22a 100644
  }
  DECLARE_XAM_EXPORT1(XamShowGameInviteUI, kUserProfiles, kImplemented);
  
-@@ -1477,8 +1350,8 @@ dword_result_t XamShowNuiTroubleshooterUI_entry(dword_t user_index,
+@@ -1477,8 +1353,8 @@ dword_result_t XamShowNuiTroubleshooterUI_entry(dword_t user_index,
      xe::threading::Fence fence;
      if (display_window->app_context().CallInUIThreadSynchronous([&]() {
            xe::ui::ImGuiDialog::ShowMessageBox(
