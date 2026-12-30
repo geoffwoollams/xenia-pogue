@@ -35,8 +35,8 @@ index e9e8b0d404..2f53157e97 100644
    bool draw_resolution_scale_not_clamped =
        TextureCache::GetConfigDrawResolutionScale(draw_resolution_scale_x,
                                                   draw_resolution_scale_y);
-+  // 0 lets the device decide: twice the resolution on a graphics card with the
-+  // memory for it, the console's own on a processor's graphics.
++  // 0 lets the device decide: twice the resolution on a graphics card with 12 GB
++  // of memory (which says a little less), the console's own on all others.
 +  if (cvars::draw_resolution_scale_x == 0) {
 +    const ui::vulkan::VulkanInstance::Functions& ifn =
 +        vulkan_device->vulkan_instance()->functions();
@@ -56,7 +56,7 @@ index e9e8b0d404..2f53157e97 100644
 +    }
 +    const bool twice = physical_properties.deviceType ==
 +                           VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
-+                       local_memory >= (VkDeviceSize(7) << 29);
++                       local_memory >= (VkDeviceSize(23) << 29);
 +    draw_resolution_scale_x = draw_resolution_scale_y = twice ? 2 : 1;
 +    XELOGI("Draw resolution scale chosen for {}: {}x",
 +           physical_properties.deviceName, draw_resolution_scale_x);
