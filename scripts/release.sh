@@ -33,6 +33,7 @@ tar -C upstream/xenia-edge/third_party --owner=0 --group=0 --mtime=@0 --sort=nam
     done
     grep '^patches ' downloads_xenia.txt
 } > "$work/list"
+# the deltas from the release before, and SHA256SUMS
+upstream/pogue-overlay/update/release_deltas.py xenia-pogue "$tag" "$out" xenia-pogue-x86_64.tar.xz ${arm64:+xenia-pogue-aarch64.tar.xz}
 cp "$work/list" downloads_xenia.txt
-(cd "$out" && sha256sum -- *.tar.xz > SHA256SUMS && sha256sum -c --quiet SHA256SUMS)
 ls -l "$out"
