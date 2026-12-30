@@ -45,6 +45,10 @@ add_executable(xenia-pogue-names-test EXCLUDE_FROM_ALL ${CMAKE_CURRENT_LIST_DIR}
 target_include_directories(xenia-pogue-names-test PRIVATE ${CMAKE_CURRENT_LIST_DIR})
 xe_target_defaults(xenia-pogue-names-test)
 
+add_executable(xenia-pogue-lock-test EXCLUDE_FROM_ALL ${CMAKE_CURRENT_LIST_DIR}/../tests/lock.cc)
+target_link_options(xenia-pogue-lock-test PRIVATE -static-libstdc++)
+xe_target_defaults(xenia-pogue-lock-test)
+
 add_executable(xenia-pogue-files-test EXCLUDE_FROM_ALL ${CMAKE_CURRENT_LIST_DIR}/../tests/files.cc)
 target_link_libraries(xenia-pogue-files-test PRIVATE ${XENIA_POGUE_LIBRARIES})
 target_link_options(xenia-pogue-files-test PRIVATE -static-libstdc++ -Wl,--gc-sections)

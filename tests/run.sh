@@ -150,6 +150,7 @@ for value in Abcdefghijklmnop "2 players" "Two  spaces" Zoë; do
 done
 "$bin/xenia-pogue" settings | python3 -c 'import json, sys
 assert {s["name"] for s in json.load(sys.stdin)} == {"system_link", "internet", "lan_peers", "only_players", "player_name"}' || bad "the settings"
+timeout 60 "$bin/xenia-pogue-lock-test" || bad "the lock of a fiber that changed threads"
 mkdir "$work/files"
 unshare --map-current-user --keep-caps -n bash -c 'ip link set lo up; ip route add 224.0.0.0/4 dev lo; exec "$@"' - "$bin/xenia-pogue-files-test" "$work/files" || bad "damaged files"
 unshare --map-current-user --keep-caps -n bash -c 'ip link set lo up; exec "$@"' - timeout 60 tests/web.py "$bin"; status=$?
