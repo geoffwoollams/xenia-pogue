@@ -293,13 +293,14 @@ void Print(const std::vector<Item>& items, const std::optional<std::vector<GameI
     json.Key("installed");
     json.Bool(!item.file.empty() && fs::exists(PlaceOf(item), error));
     const char *fits = "unknown", *why = "";
+    bool exact = false;
     if (games) {
       const auto same = [&](const GameId& game) { return game.title_id == item.title_id; };
       if (std::none_of(games->begin(), games->end(), same)) {
         fits = "no";
         why = "another-game";
-      } else if (item.type == kExtra ||
-                 std::any_of(games->begin(), games->end(), [&](const GameId& game) { return same(game) && game.media_id == item.media_id; })) {
+      } else if (exact = std::any_of(games->begin(), games->end(), [&](const GameId& game) { return same(game) && game.media_id == item.media_id; });
+                 exact || item.type == kExtra) {
         fits = "yes";
       } else {
         // Made for another edition, which some updates fit all the same
@@ -313,6 +314,9 @@ void Print(const std::vector<Item>& items, const std::optional<std::vector<GameI
     }
     Add(json, "fits", fits);
     Add(json, "why", why);
+    // Made for this very edition: others can fit too, and give way to it
+    json.Key("exact");
+    json.Bool(exact);
     json.EndObject();
   }
   json.EndArray();

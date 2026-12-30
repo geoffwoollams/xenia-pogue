@@ -107,6 +107,9 @@ for name, words, expected in (("made", signature, ("yes", "")), ("other", b"\3" 
     delta = struct.pack(">III20s16s", 0x58, 0x100, 1, hashlib.sha1(words).digest(), b"").ljust(0x58, b"\0")
     one = package("updates/" + name, kind=0xB0000, media=8, inside=("default.xexp", program(b"\4" * 256, [(0x5FF, delta)])))
     check("an update for another edition", fits(one, root / "unpacked") == [expected], fits(one, root / "unpacked"))
+own = package("updates/own", kind=0xB0000, media=7)
+exact = lambda f: {Path(i["path"]).name: (i["fits"], i["exact"]) for i in json.loads(run("list", f, "--game", root / "unpacked")[1])}
+check("made for this very edition", exact(root / "updates") == {"made": ("yes", False), "other": ("no", False), "own": ("yes", True)}, exact(root / "updates"))
 stranger = package("stranger", title=0x11111111)
 check("for another game", fits(stranger, game) == [("no", "another-game")] and run("install", stranger, "--game", game)[0] == 1 and
       not (everybodys / "11111111").exists())

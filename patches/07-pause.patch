@@ -230,18 +230,27 @@ index 7a9185cf46..649b36f6cb 100644
    // Per-CPU dispatch state, each driven by its own host thread. Ready and
    // blocked fibers are intrusive FIFOs linked through
 diff --git a/src/xenia/kernel/kernel_state.cc b/src/xenia/kernel/kernel_state.cc
-index 6b89f9d68a..67fbf4b061 100644
+index 6b89f9d68a..26c528b6e4 100644
 --- a/src/xenia/kernel/kernel_state.cc
 +++ b/src/xenia/kernel/kernel_state.cc
-@@ -40,6 +40,7 @@
+@@ -10,6 +10,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <ranges>
++#include <tuple>
+ 
+ #include "xenia/kernel/kernel_state.h"
+ 
+@@ -40,6 +41,8 @@
  #include "xenia/kernel/xthread.h"
  #include "xenia/kernel/xtimer.h"
  #include "xenia/ui/imgui_host_notification.h"
 +#include "xenia/ui/shown.h"
++#include "xenia/vfs/devices/xcontent_container_device.h"
  
  #include "third_party/mbedtls/include/mbedtls/sha1.h"
  
-@@ -95,6 +96,7 @@ KernelState::KernelState(Emulator* emulator)
+@@ -95,6 +98,7 @@ KernelState::KernelState(Emulator* emulator)
  
  KernelState::~KernelState() {
    CancelDelayed();
@@ -249,7 +258,7 @@ index 6b89f9d68a..67fbf4b061 100644
    // Before anything a timer callback touches goes away.
    XTimer::CancelAll();
  
-@@ -271,6 +273,15 @@ const std::unique_ptr<xam::SpaInfo> KernelState::module_xdbf(
+@@ -271,6 +275,15 @@ const std::unique_ptr<xam::SpaInfo> KernelState::module_xdbf(
    if (XSUCCEEDED(exec_module->GetSection(
            fmt::format("{:08X}", exec_module->title_id()).c_str(),
            &resource_data, &resource_size))) {
@@ -265,7 +274,52 @@ index 6b89f9d68a..67fbf4b061 100644
      return std::make_unique<xam::SpaInfo>(std::span<uint8_t>(
          memory()->TranslateVirtual(resource_data), resource_size));
    }
-@@ -1002,8 +1013,10 @@ X_RESULT KernelState::ApplyTitleUpdate(
+@@ -958,10 +971,25 @@ X_RESULT KernelState::ApplyTitleUpdate(
+     }
+     fit = fit_of(patch_module);
+   } else {
+-    // The best fit, then the newest by the version it patches to, since every
+-    // update of a release has the release's version in its header.
++    // The one made for this very release, since those of others can fit its code
++    // and bring files of theirs. Then the best fit, then the newest by the
++    // version it patches to, since every update of a release has the release's
++    // version in its header.
+     const xam::XCONTENT_AGGREGATE_DATA* best = nullptr;
++    bool best_exact = false;
+     uint32_t best_version = 0;
++    xex2_opt_execution_info* title_info = nullptr;
++    title_module->GetOptHeader(XEX_HEADER_EXECUTION_INFO, &title_info);
++    auto is_exact = [&](const xam::XCONTENT_AGGREGATE_DATA& title_update) {
++      std::vector<uint8_t> metadata;
++      if (!title_info || !title_info->media_id ||
++          content_manager()->GetContentMetadata(0, title_update, &metadata) ||
++          metadata.size() < sizeof(vfs::XContentMetadata)) {
++        return false;
++      }
++      return reinterpret_cast<const vfs::XContentMetadata*>(metadata.data())
++                 ->execution_info.media_id == title_info->media_id;
++    };
+     bool any_patch = false;
+     for (const auto& title_update : title_updates) {
+       {
+@@ -975,10 +1003,13 @@ X_RESULT KernelState::ApplyTitleUpdate(
+         }
+         const uint32_t version =
+             descriptor ? uint32_t(descriptor->target_version_value) : 0;
+-        if (candidate_fit > fit ||
+-            (candidate_fit != Fit::kNone && candidate_fit == fit &&
+-             version > best_version)) {
++        const bool exact =
++            candidate_fit != Fit::kNone && is_exact(title_update);
++        if (candidate_fit != Fit::kNone &&
++            std::tie(exact, candidate_fit, version) >
++                std::tie(best_exact, fit, best_version)) {
+           best = &title_update;
++          best_exact = exact;
+           fit = candidate_fit;
+           best_version = version;
+         }
+@@ -1002,8 +1033,10 @@ X_RESULT KernelState::ApplyTitleUpdate(
      }
      emulator_->display_window()->app_context().CallInUIThread([&]() {
        new xe::ui::HostNotificationWindow(
@@ -278,7 +332,7 @@ index 6b89f9d68a..67fbf4b061 100644
      });
      return X_STATUS_SUCCESS;
    }
-@@ -1371,6 +1384,12 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
+@@ -1371,6 +1404,12 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
                             ? xam::PendingInviteUser(this)
                             : std::nullopt;
    auto global_lock = global_critical_region_.Acquire();
@@ -291,7 +345,7 @@ index 6b89f9d68a..67fbf4b061 100644
    notify_listeners_.push_back(retain_object(listener));
  
    // Games seem to expect a few notifications on startup, only for the first
-@@ -1388,7 +1407,8 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
+@@ -1388,7 +1427,8 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
        listener->EnqueueNotification(kXNotificationSystemStorageDevicesChanged,
                                      0);
      }
@@ -301,7 +355,7 @@ index 6b89f9d68a..67fbf4b061 100644
      // A later listener for both system and Live messages gets the signed-in
      // users again (from the Netplay fork): 4E4D07ED and 58410869 can't create
      // Live sessions, and 4D5307D4 won't open its Live menus, without it. Held
-@@ -1620,8 +1640,6 @@ uint32_t KernelState::CreateKeTimestampBundle() {
+@@ -1620,8 +1660,6 @@ uint32_t KernelState::CreateKeTimestampBundle() {
    // Check again under lock - should have been initialized during boot
    if (ke_timestamp_bundle_ptr_) {
      // Already initialized during InitializeKernelGuestGlobals
@@ -310,7 +364,7 @@ index 6b89f9d68a..67fbf4b061 100644
      return ke_timestamp_bundle_ptr_;
    }
  
-@@ -2149,10 +2167,16 @@ void KernelState::InitializeKernelGuestGlobals() {
+@@ -2149,10 +2187,16 @@ void KernelState::InitializeKernelGuestGlobals() {
  
    ke_timestamp_bundle_ptr_ = pKeTimeStampBundle;
  
