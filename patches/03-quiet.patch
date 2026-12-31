@@ -234,6 +234,185 @@ index e0a6630214..02a800f6d7 100644
  }
  
  bool SetProcessPriorityClass(const uint32_t priority_class) { return true; }
+diff --git a/src/xenia/base/threading.h b/src/xenia/base/threading.h
+index 1f2e90137c..70a6c32d73 100644
+--- a/src/xenia/base/threading.h
++++ b/src/xenia/base/threading.h
+@@ -119,6 +119,13 @@ void set_name(const std::string_view name);
+ // Yields the current thread to the scheduler. Maybe.
+ void MaybeYield();
+ 
++// For each round of a guest loop that does nothing but wait. Once it has gone
++// on without a break for a while, the thread naps for a moment each time, which
++// leaves the power to the rest of the machine: a processor and GPU in one
++// package share it. A longer time than max_gap_ns since the last round means
++// that something else was done in between.
++void SpinWaitNap(int64_t max_gap_ns);
++
+ // Memory barrier (request - may be ignored).
+ void SyncMemory();
+ 
+diff --git a/src/xenia/base/threading_posix.cc b/src/xenia/base/threading_posix.cc
+index 9057a87582..756e6e193b 100644
+--- a/src/xenia/base/threading_posix.cc
++++ b/src/xenia/base/threading_posix.cc
+@@ -117,6 +117,27 @@ void MaybeYield() {
+   __sync_synchronize();
+ }
+ 
++__attribute__((noinline)) void SpinWaitNap(int64_t max_gap_ns) {
++  constexpr int64_t kSpinNs = 100000;
++  constexpr int64_t kNapNs = 50000;
++  thread_local int64_t spin_start = 0;
++  thread_local int64_t last_round = 0;
++  auto now_ns = [] {
++    timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    return int64_t(now.tv_sec) * 1000000000 + now.tv_nsec;
++  };
++  int64_t now = now_ns();
++  if (now - last_round > max_gap_ns) {
++    spin_start = now;
++  } else if (now - spin_start > kSpinNs) {
++    timespec nap = {0, kNapNs};
++    nanosleep(&nap, nullptr);
++    now = now_ns();
++  }
++  last_round = now;
++}
++
+ void SyncMemory() { __sync_synchronize(); }
+ 
+ static void SleepFor(timespec rqtp) {
+diff --git a/src/xenia/cpu/ppc/ppc_frontend.cc b/src/xenia/cpu/ppc/ppc_frontend.cc
+index ece8e79254..457b79b71a 100644
+--- a/src/xenia/cpu/ppc/ppc_frontend.cc
++++ b/src/xenia/cpu/ppc/ppc_frontend.cc
+@@ -12,6 +12,7 @@
+ #include "xenia/base/atomic.h"
+ #include "xenia/base/logging.h"
+ #include "xenia/base/mutex.h"
++#include "xenia/base/threading.h"
+ #include "xenia/cpu/cpu_flags.h"
+ #include "xenia/cpu/ppc/ppc_context.h"
+ #include "xenia/cpu/ppc/ppc_emit.h"
+@@ -141,6 +142,10 @@ void SyscallHandler(PPCContext* ppc_context, void* arg0, void* arg1) {
+   }
+ }
+ 
++static void SpinWait(PPCContext* ppc_context, void* arg0, void* arg1) {
++  xe::threading::SpinWaitNap(10000);
++}
++
+ bool PPCFrontend::Initialize() {
+   void* arg0 = reinterpret_cast<void*>(&xe::global_critical_region::mutex());
+   void* arg1 = reinterpret_cast<void*>(&builtins_.global_lock_count);
+@@ -152,6 +157,8 @@ bool PPCFrontend::Initialize() {
+       processor_->DefineBuiltin("LeaveGlobalLock", LeaveGlobalLock, arg0, arg1);
+   builtins_.syscall_handler = processor_->DefineBuiltin(
+       "SyscallHandler", SyscallHandler, nullptr, nullptr);
++  builtins_.spin_wait =
++      processor_->DefineBuiltin("SpinWait", SpinWait, nullptr, nullptr);
+   builtins_.log_lr_handler =
+       processor_->DefineBuiltin("LogLr", LogLrHandler, nullptr, nullptr);
+   return true;
+diff --git a/src/xenia/cpu/ppc/ppc_frontend.h b/src/xenia/cpu/ppc/ppc_frontend.h
+index cf66f086b9..50d814feca 100644
+--- a/src/xenia/cpu/ppc/ppc_frontend.h
++++ b/src/xenia/cpu/ppc/ppc_frontend.h
+@@ -34,6 +34,7 @@ struct PPCBuiltins {
+   Function* enter_global_lock;
+   Function* leave_global_lock;
+   Function* syscall_handler;
++  Function* spin_wait;
+   Function* log_lr_handler;
+ };
+ 
+diff --git a/src/xenia/cpu/ppc/ppc_hir_builder.cc b/src/xenia/cpu/ppc/ppc_hir_builder.cc
+index f0cf7f10fc..72d8fbc86b 100644
+--- a/src/xenia/cpu/ppc/ppc_hir_builder.cc
++++ b/src/xenia/cpu/ppc/ppc_hir_builder.cc
+@@ -88,6 +88,34 @@ void PPCHIRBuilder::Reset() {
+   HIRBuilder::Reset();
+ }
+ 
++// D3DDevice_QuerySwapStatus of the console's Direct3D, which is part of each
++// title. Titles call it over and over to wait for the GPU to catch up.
++static bool IsQuerySwapStatus(Module* module, uint32_t start_address,
++                              uint32_t end_address) {
++  static constexpr uint32_t kCode[][2] = {
++      {0xFFFFFFFF, 0x39600000},  // li r11, 0
++      {0xFFFFFFFF, 0x91640000},  // stw r11, 0(r4)
++      {0xFFFF0000, 0x81630000},  // lwz r11, swaps queued(r3)
++      {0xFFFFFFFF, 0x91640004},  // stw r11, 4(r4)
++      {0xFFFF0000, 0x81630000},  // lwz r11, swaps done(r3)
++      {0xFFFF0000, 0x81430000},  // lwz r10, swaps queued(r3)
++      {0xFFFFFFFF, 0x7D6B5050},  // subf r11, r11, r10
++      {0xFFFFFFFF, 0x91640008},  // stw r11, 8(r4)
++      {0xFFFFFFFF, 0x4E800020},  // blr
++  };
++  if (end_address - start_address < (xe::countof(kCode) - 1) * 4) {
++    return false;
++  }
++  for (uint32_t i = 0; i < xe::countof(kCode); ++i) {
++    const uint32_t code =
++        xe::load_and_swap<uint32_t>(module->TranslateCode(start_address + i * 4));
++    if ((code & kCode[i][0]) != kCode[i][1]) {
++      return false;
++    }
++  }
++  return true;
++}
++
+ bool PPCHIRBuilder::Emit(GuestFunction* function, uint32_t flags) {
+   SCOPE_profile_cpu_f("cpu");
+ 
+@@ -131,6 +159,9 @@ bool PPCHIRBuilder::Emit(GuestFunction* function, uint32_t flags) {
+ 
+   uint32_t start_address = function_->address();
+   uint32_t end_address = function_->end_address();
++  const bool polls_swaps =
++      frontend_->processor()->naps_in_spin_waits() &&
++      IsQuerySwapStatus(module, start_address, end_address);
+   for (uint32_t address = start_address, offset = 0; address <= end_address;
+        address += 4, offset++) {
+     uint32_t code = xe::load_and_swap<uint32_t>(module->TranslateCode(address));
+@@ -163,6 +194,9 @@ bool PPCHIRBuilder::Emit(GuestFunction* function, uint32_t flags) {
+     // Mark source offset for debugging.
+     // We could omit this if we never wanted to debug.
+     SourceOffset(address);
++    if (polls_swaps && !offset) {
++      CallExtern(builtins()->spin_wait);
++    }
+     if (!first_instr) {
+       first_instr = last_instr();
+     }
+diff --git a/src/xenia/cpu/processor.h b/src/xenia/cpu/processor.h
+index ab1500e764..f75532f9c0 100644
+--- a/src/xenia/cpu/processor.h
++++ b/src/xenia/cpu/processor.h
+@@ -120,6 +120,13 @@ class Processor {
+     return keep_dynamic_context_stores_.load(std::memory_order_relaxed) &&
+            IsDynamicCode(module);
+   }
++  // Makes code compiled after this call nap in the title's waits for the GPU.
++  void NapInSpinWaits() {
++    naps_in_spin_waits_.store(true, std::memory_order_relaxed);
++  }
++  bool naps_in_spin_waits() const {
++    return naps_in_spin_waits_.load(std::memory_order_relaxed);
++  }
+   // Whether |module| is the code the guest writes at runtime.
+   bool IsDynamicCode(const Module* module) const {
+     return module && module == dynamic_code_module_.get();
+@@ -256,6 +263,7 @@ class Processor {
+   bool vscr_sat_census_ = false;
+   bool vscr_sat_reader_ = false;
+   std::atomic<bool> keep_dynamic_context_stores_{false};
++  std::atomic<bool> naps_in_spin_waits_{false};
+   std::atomic<SyscallHook> syscall_hook_{nullptr};
+   std::atomic<CodeFaultHook> code_fault_hook_{nullptr};
+   std::atomic<DataFaultHook> data_fault_hook_{nullptr};
 diff --git a/src/xenia/emulator.cc b/src/xenia/emulator.cc
 index 497eddd0f7..e3c382ad39 100644
 --- a/src/xenia/emulator.cc
@@ -522,10 +701,18 @@ index 8899b260e4..6f188c00ae 100644
    uint8_t current_disc_number_ = 0;
    std::unique_ptr<kernel::util::GameInfoDatabase> game_info_database_;
 diff --git a/src/xenia/gpu/vulkan/vulkan_graphics_system.cc b/src/xenia/gpu/vulkan/vulkan_graphics_system.cc
-index 6a100dce0f..ade7c73294 100644
+index 6a100dce0f..0aea89dc91 100644
 --- a/src/xenia/gpu/vulkan/vulkan_graphics_system.cc
 +++ b/src/xenia/gpu/vulkan/vulkan_graphics_system.cc
-@@ -31,14 +31,7 @@ X_STATUS VulkanGraphicsSystem::Setup(cpu::Processor* processor,
+@@ -10,6 +10,7 @@
+ #include "xenia/gpu/vulkan/vulkan_graphics_system.h"
+ 
+ #include "xenia/base/logging.h"
++#include "xenia/cpu/processor.h"
+ #include "xenia/gpu/vulkan/vulkan_command_processor.h"
+ #include "xenia/ui/vulkan/vulkan_provider.h"
+ #include "xenia/xbox.h"
+@@ -31,14 +32,18 @@ X_STATUS VulkanGraphicsSystem::Setup(cpu::Processor* processor,
    provider_ = xe::ui::vulkan::VulkanProvider::Create(true, with_presentation);
    if (!provider_) {
      XELOGE("Vulkan provider creation failed");
@@ -538,6 +725,17 @@ index 6a100dce0f..ade7c73294 100644
 -        "See https://xenia.jp/faq/ for more information and a list of "
 -        "supported GPUs.");
 +    xe::FatalError("the graphics card or the sound could not be used");
++  }
++  const ui::vulkan::VulkanDevice* const vulkan_device =
++      static_cast<ui::vulkan::VulkanProvider*>(provider_.get())
++          ->vulkan_device();
++  VkPhysicalDeviceProperties device_properties;
++  vulkan_device->vulkan_instance()->functions().vkGetPhysicalDeviceProperties(
++      vulkan_device->physical_device(), &device_properties);
++  if (device_properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
++    // It shares its power with the processor: what the processor doesn't use
++    // while it waits for the GPU makes the GPU faster.
++    processor->NapInSpinWaits();
    }
    return GraphicsSystem::Setup(processor, kernel_state, app_context,
                                 with_presentation);
