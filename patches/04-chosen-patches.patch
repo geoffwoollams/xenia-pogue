@@ -61,10 +61,10 @@ index 8cc5f0407d..c8fc1d89c9 100644
  std::string PatchDisplayName(const PatchSourceFile& file);
  
 diff --git a/src/xenia/patcher/patcher.cc b/src/xenia/patcher/patcher.cc
-index 8e7f66220c..1a6064da7d 100644
+index 8e7f66220c..c6a1ea6cda 100644
 --- a/src/xenia/patcher/patcher.cc
 +++ b/src/xenia/patcher/patcher.cc
-@@ -6,14 +6,29 @@
+@@ -6,14 +6,39 @@
   * Released under the BSD license - see LICENSE in the root for more details. *
   ******************************************************************************
   */
@@ -81,20 +81,30 @@ index 8e7f66220c..1a6064da7d 100644
 +                        "character 0x1F after it, as well as those their files "
 +                        "turn on.",
 +                        "General");
++DEFINE_transient_string(disabled_patches, "",
++                        "Names of patches not to apply although their files "
++                        "turn them on, written in the same way.",
++                        "General");
 +
  namespace xe {
  namespace patcher {
  
-+static bool IsChosen(const std::string& patch_name) {
++static bool IsAmong(const std::string& names, const std::string& patch_name) {
 +  return !patch_name.empty() &&
-+         ("\x1F" + cvars::enabled_patches).find("\x1F" + patch_name + "\x1F") !=
++         ("\x1F" + names).find("\x1F" + patch_name + "\x1F") !=
 +             std::string::npos;
++}
++
++static bool IsOn(const PatchInfoEntry& patch) {
++  return IsAmong(cvars::enabled_patches, patch.patch_name) ||
++         (patch.is_enabled &&
++          !IsAmong(cvars::disabled_patches, patch.patch_name));
 +}
 +
  Patcher::Patcher(std::filesystem::path patches_dir) {
    is_any_patch_applied_ = false;
    patch_db_ = new PatchDB(std::move(patches_dir));
-@@ -23,11 +38,22 @@ void Patcher::ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
+@@ -23,11 +48,22 @@ void Patcher::ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
                                     const std::optional<uint64_t> hash) {
    const auto title_patches = patch_db_->GetTitlePatches(title_id, hash);
  
@@ -102,7 +112,7 @@ index 8e7f66220c..1a6064da7d 100644
    for (const PatchFileEntry& patchFile : title_patches) {
      for (const PatchInfoEntry& patchEntry : patchFile.patch_info) {
 -      if (!patchEntry.is_enabled) {
-+      if (!patchEntry.is_enabled && !IsChosen(patchEntry.patch_name)) {
++      if (!IsOn(patchEntry)) {
 +        continue;
 +      }
 +      const auto other = std::ranges::find_if(

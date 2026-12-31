@@ -403,6 +403,9 @@ int PrintPatches(uint32_t title_id, uint64_t hash) {
     Add(json, "name", patch.patch_name);
     Add(json, "description", patch.patch_desc);
     Add(json, "author", patch.patch_author);
+    // on unless it is turned off
+    json.Key("default");
+    json.Bool(patch.is_enabled);
     // those that can't be on together with it
     json.Key("clashes");
     json.StartArray();

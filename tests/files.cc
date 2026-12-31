@@ -17,6 +17,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "third_party/mbedtls/include/mbedtls/sha1.h"
@@ -51,6 +52,7 @@
 #include "xenia/vfs/xex_metadata.h"
 
 DECLARE_string(enabled_patches);
+DECLARE_string(disabled_patches);
 DECLARE_string(network_transport);
 
 namespace fs = std::filesystem;
@@ -935,6 +937,25 @@ void Patches(const fs::path& work) {
     const Bytes expected = {0x39, 0x60, 0, 1, 7};
     return std::equal(expected.begin(), expected.end(), memory.TranslateVirtual(0x82000010));
   });
+  // one that is on by itself, until it is turned off
+  std::string fix = patch("Fix", "be8", "0x82000020", "9");
+  fix.replace(fix.find("false"), 5, "true");
+  file("pogue-patches", "12345678 - Game.patch.toml", fix + patch("Other", "be8", "0x82000020", "8"));
+  for (const auto& [off, on, now] : std::vector<std::tuple<const char*, const char*, int>>{{"", "", 9}, {"Fix\x1F", "", 0}, {"Fix\x1F", "Other\x1F", 8}, {"", "Other\x1F", 9}}) {
+    Check(fmt::format("a patch that is on by itself: {}{}{}", off, on, now).c_str(), [&] {
+      xe::Memory memory;
+      if (!memory.Initialize() || !memory.LookupHeap(0x82000000)->AllocFixed(0x82000000, 0x10000, 0, xe::kMemoryAllocationReserve | xe::kMemoryAllocationCommit,
+                                                                             xe::kMemoryProtectRead)) {
+        return false;
+      }
+      cvars::disabled_patches = off;
+      cvars::enabled_patches = on;
+      xe::patcher::Patcher(work / "patches").ApplyPatchesForTitle(&memory, 0x12345678, 0x0123456789ABCDEF);
+      cvars::disabled_patches.clear();
+      cvars::enabled_patches.clear();
+      return *memory.TranslateVirtual(0x82000020) == now;
+    });
+  }
 }
 
 }  // namespace

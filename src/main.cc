@@ -96,6 +96,7 @@ constexpr char kUsage[] =
     "      --disc PATH          a disc of the game's set, in order; once for each\n"
     "      --content PATH       downloadable content, an update or a disc with some, used from where it is; once for each\n"
     "      --patch NAME         turns a patch on\n"
+    "      --no-patch NAME      turns off one that is on by itself\n"
     "      --player DEVICE=N    gives a controller's id, or keyboard, to player N; the rest are player 1's\n"
     "      --only-players       leaves every device that no --player names alone, and hears the others with another\n"
     "                           window in front\n"
@@ -112,6 +113,7 @@ struct Launch {
   std::vector<fs::path> discs;
   std::vector<fs::path> content;
   std::string patches;
+  std::string no_patches;
   std::string players;
   std::string lan_peers;
   std::string player_name;
@@ -720,6 +722,8 @@ int Main(std::vector<std::string> args) {
       launch.content.push_back(value);
     } else if (arg == "--patch") {
       launch.patches += value + "\x1F";
+    } else if (arg == "--no-patch") {
+      launch.no_patches += value + "\x1F";
     } else if (arg == "--player") {
       launch.players += value + ";";
     } else if (arg == "--set" && value.starts_with("system_link=")) {
@@ -760,6 +764,9 @@ int Main(std::vector<std::string> args) {
   }
   if (!launch.patches.empty()) {
     launch.settings.push_back("enabled_patches=" + launch.patches);
+  }
+  if (!launch.no_patches.empty()) {
+    launch.settings.push_back("disabled_patches=" + launch.no_patches);
   }
   ApplySettings(launch.settings);
   xe::net::secure::SetPeerFinder(MakeFinder(launch.lan_peers));
