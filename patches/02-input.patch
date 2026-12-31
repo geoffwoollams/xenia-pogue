@@ -1,5 +1,5 @@
 diff --git a/src/xenia/hid/input_system.cc b/src/xenia/hid/input_system.cc
-index 7191635261..6aacdd7aaa 100644
+index 7191635261..a249cb1c65 100644
 --- a/src/xenia/hid/input_system.cc
 +++ b/src/xenia/hid/input_system.cc
 @@ -12,6 +12,8 @@
@@ -66,7 +66,28 @@ index 7191635261..6aacdd7aaa 100644
  InputSystem::InputSystem(xe::ui::Window* window) : window_(window) {
  #ifdef XE_PLATFORM_WIN32
    portal_ = std::make_unique<HardwarePortal>();
-@@ -541,9 +591,7 @@ void InputSystem::ReconcileBindings() {
+@@ -99,6 +149,9 @@ void InputSystem::UpdateUsedSlot(InputDriver* driver, uint8_t slot,
+     return;
+   }
+ 
++  // What a slot holds when it's first asked for has been there all along.
++  const bool was_known = known_slots_.test(slot);
++  known_slots_.set(slot);
+   if (connected_slots.test(slot) == connected) {
+     // No state change, so nothing to do.
+     return;
+@@ -106,7 +159,9 @@ void InputSystem::UpdateUsedSlot(InputDriver* driver, uint8_t slot,
+ 
+   XELOGI(controller_slot_state_change_message[connected].c_str(), slot);
+   connected_slots.flip(slot);
+-  if (kernel::kernel_state()) {
++  // 434D0845 drops its controllers on the notification and only assigns those
++  // open at the start, so it takes no input if told of one it already has.
++  if (was_known && kernel::kernel_state()) {
+     kernel::kernel_state()->BroadcastNotification(
+         kXNotificationSystemInputDevicesChanged, 0);
+   }
+@@ -541,9 +596,7 @@ void InputSystem::ReconcileBindings() {
      detached->display_name = l.info.display_name;
    }
  
@@ -77,7 +98,7 @@ index 7191635261..6aacdd7aaa 100644
    for (const LiveDevice* l : unbound) {
      if (!l->info.auto_bind) {
        continue;
-@@ -551,29 +599,10 @@ void InputSystem::ReconcileBindings() {
+@@ -551,29 +604,10 @@ void InputSystem::ReconcileBindings() {
      if (!l->info.stable_id.empty() && dismissed_ids_.count(l->info.stable_id)) {
        continue;
      }
@@ -110,7 +131,7 @@ index 7191635261..6aacdd7aaa 100644
      // it returns.
      auto& bindings = slot_bindings_[slot];
 diff --git a/src/xenia/hid/input_system.h b/src/xenia/hid/input_system.h
-index b99da7385c..89d3cd40ab 100644
+index b99da7385c..abfde3a37e 100644
 --- a/src/xenia/hid/input_system.h
 +++ b/src/xenia/hid/input_system.h
 @@ -33,6 +33,16 @@ class Window;
@@ -130,6 +151,15 @@ index b99da7385c..89d3cd40ab 100644
  class InputSystem {
   public:
    explicit InputSystem(xe::ui::Window* window);
+@@ -171,6 +181,8 @@ class InputSystem {
+   std::unique_ptr<Portal> portal_;
+ 
+   std::bitset<XUserMaxUserCount> connected_slots = {};
++  // Those asked for so far.
++  std::bitset<XUserMaxUserCount> known_slots_ = {};
+   std::array<std::vector<SlotBinding>, XUserMaxUserCount> slot_bindings_{};
+   // True while a NotifyDevicesChanged() reconcile is pending on the UI
+   // thread; coalesces bursts of hotplug events into a single reconcile.
 diff --git a/src/xenia/hid/sdl/sdl_input_driver.cc b/src/xenia/hid/sdl/sdl_input_driver.cc
 index b80b7799c1..47b61f8a9d 100644
 --- a/src/xenia/hid/sdl/sdl_input_driver.cc
