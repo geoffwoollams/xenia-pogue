@@ -71,7 +71,7 @@ index a677de1cba..1d880d5638 100644
      CheckSubmissionCompletionAndDeviceLoss(GetCurrentSubmission());
      return !submission_open_ &&
 diff --git a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
-index 5ba6795c57..ea72049ea1 100644
+index 5ba6795c57..097fd80ef4 100644
 --- a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
 +++ b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
 @@ -14,6 +14,9 @@
@@ -137,7 +137,65 @@ index 5ba6795c57..ea72049ea1 100644
    return shader;
  }
  
-@@ -1038,6 +1053,17 @@ void VulkanPipelineCache::ExpeditePipeline(Pipeline* pipeline) {
+@@ -784,6 +799,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
+                                                 std::memory_order_release);
+     // The real vertex shader stands in only if it was translated before the
+     // layout was picked.
++    bool compile_interpreter = false;
+     bool make_placeholder =
+         use_interpreter ||
+         (async_plan.stand_in == AsyncPipelinePlan::StandIn::kRealVertexShader &&
+@@ -803,6 +819,14 @@ bool VulkanPipelineCache::ConfigurePipeline(
+           tessellation_control_shader;
+       placeholder_args.render_pass = render_pass;
+       placeholder_args.render_pass_key = render_pass_key;
++      // The interpreter is large. Compiling it here takes RADV 90 ms or more
++      // for every kind of state it's needed with, and 454107DC waits forever
++      // once its GPU is 100 ms behind.
++      placeholder_args.only_if_compiled =
++          use_interpreter && vk_pipeline_cache_ != VK_NULL_HANDLE &&
++          command_processor_.GetVulkanDevice()
++              ->properties()
++              .pipelineCreationCacheControl;
+       bool placeholder_created =
+           use_interpreter
+               ? EnsurePipelineCreatedWithInterpreterPlaceholder(
+@@ -817,13 +841,16 @@ bool VulkanPipelineCache::ConfigurePipeline(
+               pixel_shader ? pixel_shader->shader().ucode_data_hash() : 0);
+         }
+       } else {
+-        XELOGW(
+-            "VS {} placeholder FAILED to create - dropping draws until the "
+-            "real "
+-            "pipeline is ready: VS {:016X}, PS {:016X}",
+-            use_interpreter ? "interpreter" : "real-VS",
+-            vertex_shader->shader().ucode_data_hash(),
+-            pixel_shader ? pixel_shader->shader().ucode_data_hash() : 0);
++        if (placeholder_args.only_if_compiled) {
++          compile_interpreter = !interpreter_compiling_.exchange(true);
++        } else {
++          XELOGW(
++              "VS {} placeholder FAILED to create - dropping draws until the "
++              "real pipeline is ready: VS {:016X}, PS {:016X}",
++              use_interpreter ? "interpreter" : "real-VS",
++              vertex_shader->shader().ucode_data_hash(),
++              pixel_shader ? pixel_shader->shader().ucode_data_hash() : 0);
++        }
+         // No placeholder - fall through to queue-only (drop until ready).
+         pipeline_pair.second.is_placeholder.store(false,
+                                                   std::memory_order_release);
+@@ -849,6 +876,10 @@ bool VulkanPipelineCache::ConfigurePipeline(
+                                                 std::memory_order_relaxed);
+     pipeline_pair.second.creation_sequence.store(
+         creation_queue_.Push(creation_arguments), std::memory_order_relaxed);
++    if (compile_interpreter) {
++      creation_arguments.compile_interpreter = true;
++      creation_queue_.PushUnordered(creation_arguments);
++    }
+   } else {
+     // Sync mode (no creation threads / async off / no pixel shader without
+     // async_shader_skip_draws / storage warm-up / no stand-in allowed):
+@@ -1038,6 +1069,17 @@ void VulkanPipelineCache::ExpeditePipeline(Pipeline* pipeline) {
        &guest_shader_cache_.translator());
  }
  
@@ -155,7 +213,32 @@ index 5ba6795c57..ea72049ea1 100644
  bool VulkanPipelineCache::PrepareLateBoundPipeline(
      Pipeline* pipeline, VulkanShader::VulkanTranslation* vertex_shader,
      VulkanShader::VulkanTranslation* pixel_shader) {
-@@ -1226,11 +1252,15 @@ void VulkanPipelineCache::TranslateShadersForStorage(
+@@ -1068,6 +1110,24 @@ VkPipeline VulkanPipelineCache::CreateQueuedPipeline(
+     const PipelineCreationArguments& creation_arguments,
+     SpirvShaderTranslator* worker_translator) {
+   VkPipeline created_pipeline = VK_NULL_HANDLE;
++  if (creation_arguments.compile_interpreter) {
++    // Kept by the driver, so the pipeline itself isn't needed.
++    PipelineCreationArguments interpreter_arguments = creation_arguments;
++    interpreter_arguments.geometry_shader = VK_NULL_HANDLE;
++    if (EnsurePipelineCreated(
++            interpreter_arguments,
++            GetPlaceholderFragmentShader(interpreter_arguments,
++                                         /*allow_debug_color=*/true),
++            ucode_interpreter_vs_, &created_pipeline) &&
++        created_pipeline != VK_NULL_HANDLE) {
++      const ui::vulkan::VulkanDevice* const vulkan_device =
++          command_processor_.GetVulkanDevice();
++      vulkan_device->functions().vkDestroyPipeline(vulkan_device->device(),
++                                                   created_pipeline, nullptr);
++    }
++    interpreter_compiling_.store(false);
++    return VK_NULL_HANDLE;
++  }
+   const char* failed_stage = nullptr;
+   if (!EnsureShadersTranslated(creation_arguments.vertex_shader,
+                                creation_arguments.pixel_shader,
+@@ -1226,11 +1286,15 @@ void VulkanPipelineCache::TranslateShadersForStorage(
    std::vector<std::pair<VulkanShader*, uint64_t>> translations_to_do;
    translations_to_do.reserve(translations_needed.size());
    for (const auto& needed : translations_needed) {
@@ -174,7 +257,29 @@ index 5ba6795c57..ea72049ea1 100644
      // Translation needs the ucode analyzed, which the storage load did only for
      // the shaders it read this time.
      if (!shader->is_ucode_analyzed()) {
-@@ -2714,6 +2744,11 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
+@@ -1968,7 +2032,8 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
+   bool creating_placeholder = fragment_shader_override != VK_NULL_HANDLE;
+ 
+   if (existing_pipeline != VK_NULL_HANDLE &&
+-      !creation_arguments.texture_state_pipeline) {
++      !creation_arguments.texture_state_pipeline &&
++      !creation_arguments.compile_interpreter) {
+     if (!is_placeholder || creating_placeholder) {
+       // Already have a real pipeline, or trying to create another placeholder.
+       return true;
+@@ -2666,7 +2731,10 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
+   pipeline_create_info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+   pipeline_create_info.pNext =
+       use_dynamic_rendering ? &pipeline_rendering_create_info : nullptr;
+-  pipeline_create_info.flags = 0;
++  pipeline_create_info.flags =
++      creation_arguments.only_if_compiled
++          ? VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT
++          : 0;
+   pipeline_create_info.stageCount = shader_stage_count;
+   pipeline_create_info.pStages = shader_stages.data();
+   pipeline_create_info.pVertexInputState = &vertex_input_state;
+@@ -2714,6 +2782,11 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
    VkPipeline pipeline;
    VkResult result = dfn.vkCreateGraphicsPipelines(
        device, vk_pipeline_cache_, 1, &pipeline_create_info, nullptr, &pipeline);
@@ -186,7 +291,28 @@ index 5ba6795c57..ea72049ea1 100644
    if (result == VK_SUCCESS && profile) {
      // Driver SPIR-V->ISA compile + link time.
      XELOGI(
-@@ -2875,6 +2910,52 @@ void VulkanPipelineCache::ProcessDeferredDestructions() {
+@@ -2728,6 +2801,10 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
+             std::chrono::steady_clock::now() - pso_create_start)
+             .count());
+   }
++  if (result == VK_PIPELINE_COMPILE_REQUIRED &&
++      creation_arguments.only_if_compiled) {
++    return false;
++  }
+   if (result != VK_SUCCESS) {
+     if (creation_arguments.pixel_shader) {
+       XELOGE(
+@@ -2758,6 +2835,9 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
+ void VulkanPipelineCache::StoreCreatedPipeline(
+     const PipelineCreationArguments& creation_arguments, VkPipeline pipeline,
+     bool creating_placeholder) {
++  if (creation_arguments.compile_interpreter) {
++    return;
++  }
+   if (creation_arguments.texture_state_pipeline) {
+     // Draws keep using the pipeline it's a copy of if it couldn't be created.
+     if (pipeline != VK_NULL_HANDLE) {
+@@ -2875,6 +2955,52 @@ void VulkanPipelineCache::ProcessDeferredDestructions() {
    }
  }
  
@@ -239,7 +365,7 @@ index 5ba6795c57..ea72049ea1 100644
  void VulkanPipelineCache::InitializeShaderStorage(
      const std::filesystem::path& cache_root, uint32_t title_id, bool blocking,
      std::function<void()> completion_callback) {
-@@ -2918,9 +2999,11 @@ void VulkanPipelineCache::InitializeShaderStorage(
+@@ -2918,9 +3044,11 @@ void VulkanPipelineCache::InitializeShaderStorage(
      std::error_code ec;
      std::filesystem::create_directories(shader_storage_local_root, ec);
    }
@@ -251,7 +377,7 @@ index 5ba6795c57..ea72049ea1 100644
  
    const ui::vulkan::VulkanDevice* const vulkan_device =
        command_processor_.GetVulkanDevice();
-@@ -2928,20 +3011,18 @@ void VulkanPipelineCache::InitializeShaderStorage(
+@@ -2928,20 +3056,18 @@ void VulkanPipelineCache::InitializeShaderStorage(
    const VkDevice device = vulkan_device->device();
  
    // Try to load existing VkPipelineCache data.
@@ -282,7 +408,7 @@ index 5ba6795c57..ea72049ea1 100644
    }
  
    // Recreate the VkPipelineCache with the loaded data.
-@@ -2966,6 +3047,10 @@ void VulkanPipelineCache::InitializeShaderStorage(
+@@ -2966,6 +3092,10 @@ void VulkanPipelineCache::InitializeShaderStorage(
      dfn.vkCreatePipelineCache(device, &pipeline_cache_create_info, nullptr,
                                &vk_pipeline_cache_);
    }
@@ -293,7 +419,7 @@ index 5ba6795c57..ea72049ea1 100644
  
    // Draws may be waiting for the pipelines, but not for the copies.
    std::stable_partition(
-@@ -3027,9 +3112,10 @@ const char* VulkanPipelineCache::QueueStoredPipeline(
+@@ -3027,9 +3157,10 @@ const char* VulkanPipelineCache::QueueStoredPipeline(
    }
  
    // Look up vertex shader.
@@ -306,7 +432,7 @@ index 5ba6795c57..ea72049ea1 100644
      return "VS not found";
    }
    VulkanShader* vertex_shader = vertex_shader_it->second;
-@@ -3046,9 +3132,10 @@ const char* VulkanPipelineCache::QueueStoredPipeline(
+@@ -3046,9 +3177,10 @@ const char* VulkanPipelineCache::QueueStoredPipeline(
    VulkanShader* pixel_shader = nullptr;
    VulkanShader::VulkanTranslation* pixel_translation = nullptr;
    if (pipeline_description.pixel_shader_hash) {
@@ -319,7 +445,7 @@ index 5ba6795c57..ea72049ea1 100644
        return "PS not found";
      }
      pixel_shader = pixel_shader_it->second;
-@@ -3141,32 +3228,80 @@ const char* VulkanPipelineCache::QueueStoredPipeline(
+@@ -3141,32 +3273,80 @@ const char* VulkanPipelineCache::QueueStoredPipeline(
    return nullptr;
  }
  
@@ -424,7 +550,7 @@ index 5ba6795c57..ea72049ea1 100644
    // Shut down the storage writer (closes files, stops write thread).
    storage_writer_.ShutdownShaderStorage();
 diff --git a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h
-index f11ea8e1f0..63e98d54aa 100644
+index f11ea8e1f0..16ef678b2f 100644
 --- a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h
 +++ b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h
 @@ -18,10 +18,12 @@
@@ -471,7 +597,25 @@ index f11ea8e1f0..63e98d54aa 100644
    // AsyncPipelineDraw::late_bind_available.
    bool IsLateBindingAvailable() const { return creation_queue_.has_threads(); }
    // Readies a pipeline still being created for a draw that binds it late: its
-@@ -625,10 +637,13 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
+@@ -461,10 +473,16 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
+     // The copy of the pipeline to create, or null to create the pipeline
+     // itself.
+     TextureStatePipeline* texture_state_pipeline = nullptr;
++    // Fail rather than compile if the driver doesn't have the shaders compiled.
++    bool only_if_compiled = false;
++    // Only has the driver compile what the interpreter placeholder needs, for
++    // the next one like it.
++    bool compile_interpreter = false;
+ 
+     // Whether this creates the pipeline itself, not a copy of it.
+     bool IsFor(const Pipeline* requested_pipeline) const {
+-      return !texture_state_pipeline && &pipeline->second == requested_pipeline;
++      return !texture_state_pipeline && !compile_interpreter &&
++             &pipeline->second == requested_pipeline;
+     }
+   };
+ 
+@@ -625,10 +643,13 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
                            xe::hash::IdentityHasher<uint64_t>>
        texture_binding_layout_map_;
  
@@ -487,7 +631,17 @@ index f11ea8e1f0..63e98d54aa 100644
  
    // Geometry shaders for Xenos primitive types not supported by Vulkan.
    // Stores VK_NULL_HANDLE if failed to create.
-@@ -727,8 +742,21 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
+@@ -709,6 +730,9 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
+   using CreationQueue =
+       PipelineCreationQueue<PipelineCreationArguments, VkPipeline,
+                             SpirvShaderTranslator>;
++  // Whether a compile_interpreter request is queued. One at a time, as they
++  // would keep the creation threads from the real pipelines.
++  std::atomic<bool> interpreter_compiling_{false};
+   CreationQueue creation_queue_;
+ 
+   // Deferred destruction of pipelines.
+@@ -727,8 +751,21 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
    // index).
    ShaderStorageWriter<PipelineStoredDescription> storage_writer_;
  
