@@ -42,6 +42,7 @@
 #include "xenia/kernel/xam/xdbf/spa_info.h"
 #include "xenia/kernel/xsocket.h"
 #include "xenia/memory.h"
+#include "xenia/patcher/patcher.h"
 #include "xenia/vfs/devices/disc_image_device.h"
 #include "xenia/vfs/devices/host_path_device.h"
 #include "xenia/vfs/devices/xcontent_container_device.h"
@@ -49,6 +50,7 @@
 #include "xenia/vfs/gdfx_util.h"
 #include "xenia/vfs/xex_metadata.h"
 
+DECLARE_string(enabled_patches);
 DECLARE_string(network_transport);
 
 namespace fs = std::filesystem;
@@ -897,6 +899,44 @@ void Sockets(const fs::path& work) {
   });
 }
 
+// Patches that change the same place, in both folders: one of them is on, however many are asked for
+void Patches(const fs::path& work) {
+  const auto file = [&](const char* folder, const char* name, const std::string& patches) {
+    fs::create_directories(work / folder);
+    std::ofstream(work / folder / name) << "title_name = \"Game\"\ntitle_id = \"12345678\"\nhash = \"0123456789ABCDEF\"\n" << patches;
+  };
+  const auto patch = [](const char* name, const char* type, const char* address, const char* value) {
+    return fmt::format("[[patch]]\nname = \"{}\"\nis_enabled = false\n[[patch.{}]]\naddress = {}\nvalue = {}\n", name, type, address, value);
+  };
+  file("patches", "12345678 - Game.patch.toml", patch("60", "be32", "0x82000010", "0x39600001") + patch("Light", "be8", "0x82000014", "7"));
+  file("pogue-patches", "12345678 - Game.patch.toml", patch("Unlocked", "be8", "0x82000013", "3") + patch("Same", "be16", "0x82000012", "1"));
+  Check("patches that clash", [&] {
+    std::vector<xe::patcher::PatchInfoEntry> all;
+    for (const auto& each : xe::patcher::EnumeratePatchesForTitle(work / "patches", 0x12345678)) {
+      for (const auto& patch : each.entry.patch_info) {
+        all.push_back(patch);
+      }
+    }
+    const auto clash = [&](const char* one, const char* two) {
+      const auto named = [&](const char* name) { return *std::find_if(all.begin(), all.end(), [&](const auto& p) { return p.patch_name == name; }); };
+      return xe::patcher::PatchesClash(named(one), named(two)) && xe::patcher::PatchesClash(named(two), named(one));
+    };
+    return all.size() == 4 && clash("60", "Unlocked") && clash("Same", "Unlocked") && !clash("60", "Same") && !clash("60", "Light") && !clash("60", "60");
+  });
+  Check("only one of two patches that clash is applied", [&] {
+    xe::Memory memory;
+    if (!memory.Initialize() || !memory.LookupHeap(0x82000000)->AllocFixed(0x82000000, 0x10000, 0, xe::kMemoryAllocationReserve | xe::kMemoryAllocationCommit,
+                                                                           xe::kMemoryProtectRead)) {
+      return false;
+    }
+    cvars::enabled_patches = "Unlocked\x1F" "Light\x1F" "60\x1F" "Same\x1F";
+    xe::patcher::Patcher(work / "patches").ApplyPatchesForTitle(&memory, 0x12345678, 0x0123456789ABCDEF);
+    cvars::enabled_patches.clear();
+    const Bytes expected = {0x39, 0x60, 0, 1, 7};
+    return std::equal(expected.begin(), expected.end(), memory.TranslateVirtual(0x82000010));
+  });
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -920,6 +960,7 @@ int main(int argc, char** argv) {
   OnDisc(work);
   Profiles(work);
   Sockets(work);
+  Patches(work);
   std::printf("files: %d passed, %d failed\n", passed, failed);
   return failed != 0;
 }

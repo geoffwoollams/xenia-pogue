@@ -21,7 +21,7 @@ save 07-pause.patch src/xenia/kernel/xthread.cc src/xenia/kernel/xthread.h src/x
 save 08-title-bar.patch src/xenia/ui/presenter.cc src/xenia/ui/presenter.h
 save 03-quiet.patch src/xenia/base ':!src/xenia/base/mutex.cc' ':!src/xenia/base/memory_posix.cc' ':!src/xenia/base/clock.*' ':!src/xenia/base/mapped_memory.h' src/xenia/cpu ':!src/xenia/cpu/lzx.cc' ':!src/xenia/cpu/xex_module.*' src/xenia/helper src/xenia/gpu/vulkan/vulkan_graphics_system.cc src/xenia/ui/vulkan src/xenia/kernel/xboxkrnl src/xenia/emulator.cc src/xenia/emulator.h
 save 06-resolution.patch src/xenia/gpu/vulkan/vulkan_command_processor.cc
-save 04-chosen-patches.patch 'src/xenia/patcher/*.cc'
+save 04-chosen-patches.patch src/xenia/patcher ':!src/xenia/patcher/CMakeLists.txt'
 save 05-no-internet.patch 'src/xenia/kernel/xam/*.cc' ':!src/xenia/kernel/xam/content_manager.cc' ':!src/xenia/kernel/xam/user_tracker.cc' ':!src/xenia/kernel/xam/xam_state.cc' ':!src/xenia/kernel/xam/achievement_backends' ':!src/xenia/kernel/xam/xdbf' ':!src/xenia/kernel/xam/user_profile.cc' ':!src/xenia/kernel/xam/ui' ':!src/xenia/kernel/xam/achievement_manager.cc' src/xenia/kernel/xsocket.cc
 save 11-player-name.patch src/xenia/kernel/xam/user_profile.h
 save 09-system-link.patch 'src/xenia/net/*.cc' 'src/xenia/net/*.h'

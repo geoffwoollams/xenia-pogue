@@ -386,23 +386,33 @@ int PrintPatches(uint32_t title_id, uint64_t hash) {
   rapidjson::StringBuffer out;
   Json json(out);
   json.StartArray();
-  std::vector<std::string> seen;
+  std::vector<xe::patcher::PatchInfoEntry> all;
   for (const auto& file : xe::patcher::EnumeratePatchesForTitle(DataFolder() / "patches", title_id)) {
     const auto& hashes = file.entry.hashes;
     if (std::find(hashes.begin(), hashes.end(), hash) == hashes.end()) {
       continue;
     }
     for (const auto& patch : file.entry.patch_info) {
-      if (std::find(seen.begin(), seen.end(), patch.patch_name) != seen.end()) {
-        continue;
+      if (std::none_of(all.begin(), all.end(), [&](const auto& other) { return other.patch_name == patch.patch_name; })) {
+        all.push_back(patch);
       }
-      seen.push_back(patch.patch_name);
-      json.StartObject();
-      Add(json, "name", patch.patch_name);
-      Add(json, "description", patch.patch_desc);
-      Add(json, "author", patch.patch_author);
-      json.EndObject();
     }
+  }
+  for (const auto& patch : all) {
+    json.StartObject();
+    Add(json, "name", patch.patch_name);
+    Add(json, "description", patch.patch_desc);
+    Add(json, "author", patch.patch_author);
+    // those that can't be on together with it
+    json.Key("clashes");
+    json.StartArray();
+    for (const auto& other : all) {
+      if (xe::patcher::PatchesClash(patch, other)) {
+        json.String(other.patch_name.c_str());
+      }
+    }
+    json.EndArray();
+    json.EndObject();
   }
   json.EndArray();
   std::cout << out.GetString() << std::endl;

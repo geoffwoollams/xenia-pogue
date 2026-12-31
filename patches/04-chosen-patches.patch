@@ -1,5 +1,5 @@
 diff --git a/src/xenia/patcher/patch_db.cc b/src/xenia/patcher/patch_db.cc
-index 8d9cdeed00..61974414f1 100644
+index 8d9cdeed00..f8d128f7e0 100644
 --- a/src/xenia/patcher/patch_db.cc
 +++ b/src/xenia/patcher/patch_db.cc
 @@ -470,7 +470,16 @@ std::vector<PatchSourceFile> EnumeratePatchesForTitle(
@@ -20,13 +20,57 @@ index 8d9cdeed00..61974414f1 100644
      const auto bundled_end = files.begin() + bundled_count;
      auto bundled = std::find_if(files.begin(), bundled_end,
                                  [&local](const PatchSourceFile& file) {
+@@ -501,6 +510,24 @@ std::vector<PatchSourceFile> EnumeratePatchesForTitle(
+   return files;
+ }
+ 
++bool PatchesClash(const PatchInfoEntry& a, const PatchInfoEntry& b) {
++  std::map<uint64_t, uint8_t> bytes;
++  for (const auto& entry : a.patch_data) {
++    for (size_t i = 0; i < entry.data.patch_data.size(); ++i) {
++      bytes[uint64_t(entry.address) + i] = entry.data.patch_data[i];
++    }
++  }
++  for (const auto& entry : b.patch_data) {
++    for (size_t i = 0; i < entry.data.patch_data.size(); ++i) {
++      const auto other = bytes.find(uint64_t(entry.address) + i);
++      if (other != bytes.end() && other->second != entry.data.patch_data[i]) {
++        return true;
++      }
++    }
++  }
++  return false;
++}
++
+ std::optional<std::string> MergePatchFiles(std::string_view base,
+                                            std::string_view extra,
+                                            bool keep_extra_enabled) {
+diff --git a/src/xenia/patcher/patch_db.h b/src/xenia/patcher/patch_db.h
+index 8cc5f0407d..c8fc1d89c9 100644
+--- a/src/xenia/patcher/patch_db.h
++++ b/src/xenia/patcher/patch_db.h
+@@ -152,6 +152,10 @@ std::optional<std::string> MergePatchFiles(std::string_view base,
+                                            std::string_view extra,
+                                            bool keep_extra_enabled);
+ 
++// Whether both patches write to the same place, and not the same thing: only
++// one of them can be on.
++bool PatchesClash(const PatchInfoEntry& a, const PatchInfoEntry& b);
++
+ // Filename with the "<title id> - " prefix and ".patch.toml" suffix trimmed.
+ std::string PatchDisplayName(const PatchSourceFile& file);
+ 
 diff --git a/src/xenia/patcher/patcher.cc b/src/xenia/patcher/patcher.cc
-index 8e7f66220c..fda166854b 100644
+index 8e7f66220c..1a6064da7d 100644
 --- a/src/xenia/patcher/patcher.cc
 +++ b/src/xenia/patcher/patcher.cc
-@@ -8,12 +8,25 @@
+@@ -6,14 +6,29 @@
+  * Released under the BSD license - see LICENSE in the root for more details. *
+  ******************************************************************************
   */
++#include <algorithm>
  #include <cstring>
++#include <vector>
  
 +#include "xenia/base/cvar.h"
  #include "xenia/base/logging.h"
@@ -50,12 +94,27 @@ index 8e7f66220c..fda166854b 100644
  Patcher::Patcher(std::filesystem::path patches_dir) {
    is_any_patch_applied_ = false;
    patch_db_ = new PatchDB(std::move(patches_dir));
-@@ -25,7 +38,7 @@ void Patcher::ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
+@@ -23,11 +38,22 @@ void Patcher::ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
+                                    const std::optional<uint64_t> hash) {
+   const auto title_patches = patch_db_->GetTitlePatches(title_id, hash);
  
++  std::vector<const PatchInfoEntry*> applied;
    for (const PatchFileEntry& patchFile : title_patches) {
      for (const PatchInfoEntry& patchEntry : patchFile.patch_info) {
 -      if (!patchEntry.is_enabled) {
 +      if (!patchEntry.is_enabled && !IsChosen(patchEntry.patch_name)) {
++        continue;
++      }
++      const auto other = std::ranges::find_if(
++          applied, [&patchEntry](const PatchInfoEntry* earlier) {
++            return PatchesClash(*earlier, patchEntry);
++          });
++      if (other != applied.end()) {
++        XELOGE("Patcher: Leaving out {}, which changes the same as {}",
++               patchEntry.patch_name, (*other)->patch_name);
          continue;
        }
++      applied.push_back(&patchEntry);
        XELOGE("Patcher: Applying patch for: {}({:08X}) - {}",
+              patchFile.title_name, patchFile.title_id, patchEntry.patch_name);
+       ApplyPatch(memory, &patchEntry);

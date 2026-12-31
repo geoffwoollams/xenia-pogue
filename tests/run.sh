@@ -157,6 +157,10 @@ unshare --map-current-user --keep-caps -n bash -c 'ip link set lo up; exec "$@"'
 if [ $status = 77 ]; then echo "(not tried: web requests, which needs openssl)"
 elif [ $status != 0 ]; then bad "web requests"; fi
 tests/content.py "$bin" || bad "downloadable content"
+mkdir -p "$work/clash/patches"
+printf 'title_name = "G"\ntitle_id = "12345678"\nhash = "0123456789ABCDEF"\n[[patch]]\nname = "A"\nis_enabled = false\n[[patch.be8]]\naddress = 0x82000000\nvalue = 1\n[[patch]]\nname = "B"\nis_enabled = false\n[[patch.be8]]\naddress = 0x82000000\nvalue = 2\n' > "$work/clash/patches/12345678 - G.patch.toml"
+XENIA_POGUE_DATA=$work/clash "$bin/xenia-pogue" patches 12345678 0123456789ABCDEF | python3 -c 'import json, sys
+assert [(p["name"], p["clashes"]) for p in json.load(sys.stdin)] == [("A", ["B"]), ("B", ["A"])]' || bad "patches that clash"
 tests/players.py "$bin"; status=$?
 if [ $status = 77 ]; then echo "(not tried: a player each, which needs a C compiler and user namespaces)"
 elif [ $status != 0 ]; then bad "a player each"; fi
