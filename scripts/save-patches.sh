@@ -34,6 +34,7 @@ save 16-reset-index.patch src/xenia/gpu/primitive_processor.cc src/xenia/gpu/pri
 save 17-languages.patch src/xenia/ui/imgui_dialog.cc src/xenia/ui/imgui_drawer.cc src/xenia/ui/imgui_guest_notification.cc src/xenia/kernel/xam/xam_ui.h src/xenia/kernel/xam/ui src/xenia/kernel/xam/achievement_manager.cc
 save 18-content-where-it-is.patch src/xenia/kernel/xam/content_manager.cc src/xenia/kernel/xam/content_manager.h
 save 19-lock-owner.patch src/xenia/base/mutex.cc
+save 20-large-pages.patch src/xenia/memory.cc
 # nothing left out. (xenia-edge's own build changes this file of SDL's each time it is configured)
 left=$(comm -23 <(changes --name-only -- . ':!third_party/SDL3/cmake/sdlcommands.cmake' | sort) <(sed -n 's|^diff --git a/.* b/||p' patches/*.patch | sort))
 [ -z "$left" ] || { echo "in no patch: $left" >&2; exit 1; }

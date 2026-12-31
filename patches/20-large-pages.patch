@@ -1,0 +1,29 @@
+diff --git a/src/xenia/memory.cc b/src/xenia/memory.cc
+index 34d1e26b95..edc17c4a36 100644
+--- a/src/xenia/memory.cc
++++ b/src/xenia/memory.cc
+@@ -16,7 +16,7 @@
+ #include <random>
+ #include <type_traits>
+ 
+-#if XE_PLATFORM_MAC
++#if XE_PLATFORM_LINUX || XE_PLATFORM_MAC
+ #include <sys/mman.h>
+ #endif
+ 
+@@ -518,6 +518,15 @@ int Memory::MapViews(uint8_t* mapping_base) {
+       UnmapViews();
+       return 1;
+     }
++#if XE_PLATFORM_LINUX
++    // Memory used for the first time comes much faster in 2 MB pages than in
++    // 4 KB ones. Games can have threads that count on others being done with a
++    // large new heap after a fixed time. Only a hint, so failing is fine.
++    madvise(
++        views_.all_views[n],
++        map_info[n].virtual_address_end - map_info[n].virtual_address_start + 1,
++        MADV_HUGEPAGE);
++#endif
+   }
+   return 0;
+ }
