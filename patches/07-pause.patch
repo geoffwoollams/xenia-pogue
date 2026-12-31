@@ -126,7 +126,7 @@ index ecfe44284e..881e7c03f3 100644
    // and scaling.
    static uint64_t QueryGuestTickCount();
 diff --git a/src/xenia/gpu/command_processor.cc b/src/xenia/gpu/command_processor.cc
-index f317d57a0b..d92d9be8d8 100644
+index f317d57a0b..ee5f329c3d 100644
 --- a/src/xenia/gpu/command_processor.cc
 +++ b/src/xenia/gpu/command_processor.cc
 @@ -580,7 +580,8 @@ void CommandProcessor::WorkerThreadMain() {
@@ -139,6 +139,53 @@ index f317d57a0b..d92d9be8d8 100644
            xe::threading::Wait(write_ptr_index_event_.get(),
                                std::chrono::milliseconds(wait_time_ms));
            // Strict ZPD may still owe the guest a report it's spinning on with
+@@ -762,6 +763,7 @@ void CommandProcessor::DispatchGuestInterrupt(uint32_t cpu_mask) {
+ void CommandProcessor::HoldOrPerformGuestSignal(const HeldGuestSignal& signal) {
+   uint64_t submission = TakeMemexportSignalSubmission();
+   PerformCompletedHeldSignals();
++  submission = std::max(submission, GetAwaitedZPDReportSubmission());
+   if (held_guest_signals_.empty() && submission <= GetCompletedSubmission()) {
+     PerformGuestSignal(signal);
+     return;
+@@ -855,6 +857,11 @@ void CommandProcessor::PerformHeldSignals(size_t await_count) {
+         }
+       }
+     }
++    // Completion may have been noticed without anything written for it yet.
++    if (zpd_mode_ == ZPDMode::kStrict && zpd_awaited_report_count_) {
++      PumpQueryResolves();
++      PumpPendingRetire();
++    }
+     PerformGuestSignal(signal);
+     held_guest_signals_.pop_front();
+     if (await_count) {
+@@ -1667,6 +1674,26 @@ CommandProcessor::ZPDReport* CommandProcessor::FindZPDReport(
+   return nullptr;
+ }
+ 
++uint64_t CommandProcessor::GetAwaitedZPDReportSubmission() {
++  if (zpd_mode_ != ZPDMode::kStrict || !zpd_awaited_report_count_) {
++    return 0;
++  }
++  PumpQueryResolves();
++  PumpPendingRetire();
++  // Reports are written in order, so those ahead of an awaited one count too.
++  uint64_t submission = 0;
++  uint64_t awaited_submission = 0;
++  for (const ZPDReport& report : zpd_reports_) {
++    if (report.pending_segments) {
++      submission = std::max(submission, report.last_segment_end_submission);
++    }
++    if (report.awaited) {
++      awaited_submission = submission;
++    }
++  }
++  return awaited_submission;
++}
++
+ void CommandProcessor::PrepareZPDForWait() {
+   ReportHandle awaited_handle = kInvalidReportHandle;
+   for (const ZPDReport& report : zpd_reports_) {
 diff --git a/src/xenia/gpu/graphics_system.cc b/src/xenia/gpu/graphics_system.cc
 index 321c58f1bc..7990dbbf4a 100644
 --- a/src/xenia/gpu/graphics_system.cc
