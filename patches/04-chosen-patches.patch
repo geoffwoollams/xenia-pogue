@@ -1,3 +1,25 @@
+diff --git a/src/xenia/patcher/patch_db.cc b/src/xenia/patcher/patch_db.cc
+index 8d9cdeed00..61974414f1 100644
+--- a/src/xenia/patcher/patch_db.cc
++++ b/src/xenia/patcher/patch_db.cc
+@@ -470,7 +470,16 @@ std::vector<PatchSourceFile> EnumeratePatchesForTitle(
+       EnumerateBundledPatchesForTitle(title_id);
+   const size_t bundled_count = files.size();
+   PatchDB scratch{std::filesystem::path()};
+-  for (auto& local : EnumerateLocalPatchesForTitle(patches_dir, title_id)) {
++  std::vector<PatchSourceFile> locals =
++      EnumerateLocalPatchesForTitle(patches_dir, title_id);
++  // Pogue's own, in a folder beside it: the other is replaced as a whole.
++  if (!patches_dir.empty()) {
++    for (auto& own : EnumerateLocalPatchesForTitle(
++             patches_dir.parent_path() / "pogue-patches", title_id)) {
++      locals.push_back(std::move(own));
++    }
++  }
++  for (auto& local : locals) {
+     const auto bundled_end = files.begin() + bundled_count;
+     auto bundled = std::find_if(files.begin(), bundled_end,
+                                 [&local](const PatchSourceFile& file) {
 diff --git a/src/xenia/patcher/patcher.cc b/src/xenia/patcher/patcher.cc
 index 8e7f66220c..fda166854b 100644
 --- a/src/xenia/patcher/patcher.cc

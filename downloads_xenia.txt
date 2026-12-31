@@ -6,6 +6,8 @@
 #              runtime/arm64   the same for ARM64 (from the first release that has it)
 #              patches     game patches, from their authors' own repository: its patches/*.patch.toml go into patches/ in
 #                          xenia-pogue's data folder
+#              pogue-patches   Pogue's own, from pogue-data: its xbox360/*.patch.toml go into pogue-patches/ there, beside
+#                          the others (from xenia-pogue4). Older Pogues would ask for it for ever: 1.0.0
 #   version    the release tag, or the archive's commit
 #   sha256     what the file must hash to; nothing that doesn't is used
 #   min-pogue  the oldest Pogue release the entry is for; 0 for any
@@ -17,3 +19,4 @@
 
 runtime xenia-pogue3 57dcecd576e79f46bdf954997414049f964b18ac966e35ee910d72c2804ba314 0 https://github.com/geoffwoollams/xenia-pogue/releases/download/xenia-pogue3/xenia-pogue-x86_64.tar.xz
 patches 6233afac92fa05f988ffe9ac4c79ba4a783979c0 c19c66e8d597609c31c256446b1df48558355fcb895b61efaf7f255f8891743f 0 https://github.com/xenia-canary/game-patches/archive/6233afac92fa05f988ffe9ac4c79ba4a783979c0.tar.gz
+pogue-patches b896416334f23e52ece8fd4ac6b144e959ef482c b2e2e486ed171b2f1ce694481760c476352548dc79c4f814b381b20525239816 1.0.0 https://raw.githubusercontent.com/geoffwoollams/pogue-data/b896416334f23e52ece8fd4ac6b144e959ef482c/patches/xbox360.tar.gz

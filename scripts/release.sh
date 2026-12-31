@@ -33,7 +33,7 @@ tar -C upstream/xenia-edge/third_party --owner=0 --group=0 --mtime=@0 --sort=nam
     for arch in $arches; do
         echo "${entry[$arch]} $tag $(sha256sum "$out/xenia-pogue-$arch.tar.xz" | cut -d' ' -f1) 0 https://github.com/geoffwoollams/xenia-pogue/releases/download/$tag/xenia-pogue-$arch.tar.xz"
     done
-    grep '^patches ' downloads_xenia.txt
+    grep -E '^(pogue-)?patches ' downloads_xenia.txt
 } > "$work/list"
 # the deltas from the release before, SHA256SUMS, and the list's lines about what is in each .xz
 upstream/pogue-overlay/update/release_deltas.py xenia-pogue "$tag" "$out" xenia-pogue-x86_64.tar.xz ${arm64:+xenia-pogue-aarch64.tar.xz} --list "$work/list"
