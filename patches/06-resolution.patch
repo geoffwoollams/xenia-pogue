@@ -1,5 +1,5 @@
 diff --git a/src/xenia/gpu/vulkan/vulkan_command_processor.cc b/src/xenia/gpu/vulkan/vulkan_command_processor.cc
-index e9e8b0d404..1865152b55 100644
+index e9e8b0d404..49d02982d0 100644
 --- a/src/xenia/gpu/vulkan/vulkan_command_processor.cc
 +++ b/src/xenia/gpu/vulkan/vulkan_command_processor.cc
 @@ -15,6 +15,7 @@
@@ -88,6 +88,21 @@ index e9e8b0d404..1865152b55 100644
      return;
    }
    if (GetCompletedSubmission() + kMaxQueuedSubmissions + 1 <
+@@ -4570,10 +4603,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
+         // Mask to physical like the shader - the guest may use a mirror window.
+         uint32_t vfetch_start = xenos::CpuToGpu(vfetch_constant.address << 2);
+         uint32_t vfetch_length = vfetch_constant.size << 2;
+-        if (vfetch_pixel) {
+-          vfetch_length =
+-              std::min(vfetch_length, SharedMemory::kBufferSize - vfetch_start);
+-        } else {
++        // The size may be a round "everything" that goes past the end of memory.
++        vfetch_length =
++            std::min(vfetch_length, SharedMemory::kBufferSize - vfetch_start);
++        if (!vfetch_pixel) {
+           draw_util::GetVertexFetchReadRange(
+               regs, *vertex_shader,
+               primitive_processing_result.host_vertex_shader_type, vfetch_index,
 @@ -6238,6 +6271,19 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
    bool is_closing_frame = is_swap && frame_open_;
  
