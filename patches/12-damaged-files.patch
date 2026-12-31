@@ -2213,6 +2213,54 @@ index 962e125df5..08aa3ee378 100644
  }
  
  }  // namespace vfs
+diff --git a/src/xenia/vfs/stfs_metadata.cc b/src/xenia/vfs/stfs_metadata.cc
+index 7c0b621ab2..80123eeb01 100644
+--- a/src/xenia/vfs/stfs_metadata.cc
++++ b/src/xenia/vfs/stfs_metadata.cc
+@@ -68,13 +68,17 @@ std::optional<StfsMetadata> ExtractStfsMetadata(
+   if (!header) {
+     return std::nullopt;
+   }
++  return ExtractStfsMetadata(*header, language);
++}
+ 
+-  if (!header->content_header.is_magic_valid()) {
++std::optional<StfsMetadata> ExtractStfsMetadata(
++    const XContentContainerHeader& header, XLanguage language) {
++  if (!header.content_header.is_magic_valid()) {
+     return std::nullopt;
+   }
+ 
+   StfsMetadata metadata;
+-  const auto& content_meta = header->content_metadata;
++  const auto& content_meta = header.content_metadata;
+   const auto& exec_info = content_meta.execution_info;
+ 
+   metadata.title_id = exec_info.title_id;
+diff --git a/src/xenia/vfs/stfs_metadata.h b/src/xenia/vfs/stfs_metadata.h
+index 661343aa1f..5c2a4b96a1 100644
+--- a/src/xenia/vfs/stfs_metadata.h
++++ b/src/xenia/vfs/stfs_metadata.h
+@@ -22,6 +22,8 @@
+ namespace xe {
+ namespace vfs {
+ 
++struct XContentContainerHeader;
++
+ struct StfsMetadata {
+   uint32_t title_id = 0;
+   uint32_t media_id = 0;
+@@ -50,6 +52,10 @@ struct StfsMetadata {
+ std::optional<StfsMetadata> ExtractStfsMetadata(
+     const std::filesystem::path& path,
+     XLanguage language = XLanguage::kEnglish);
++// The same of a header that was read already.
++std::optional<StfsMetadata> ExtractStfsMetadata(
++    const XContentContainerHeader& header,
++    XLanguage language = XLanguage::kEnglish);
+ 
+ }  // namespace vfs
+ }  // namespace xe
 diff --git a/src/xenia/vfs/virtual_file_system.cc b/src/xenia/vfs/virtual_file_system.cc
 index 605fe24151..7983dfa8f0 100644
 --- a/src/xenia/vfs/virtual_file_system.cc

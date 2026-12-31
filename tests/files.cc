@@ -701,6 +701,46 @@ void Loose(const fs::path& work) {
   });
 }
 
+// The same on a disc, whose image it is read from
+void OnDisc(const fs::path& work) {
+  Bytes package = Package(0x4800, {1 + 1, 3, 4, 5, 0xFFFFFF});
+  std::fill(package.begin() + 0xC000, package.end(), uint8_t(0x5A));
+  Bytes image = Disc({{0, 0, 40, uint32_t(package.size()), 0}});
+  image.resize(40 * 2048 + package.size());
+  std::copy(package.begin(), package.end(), image.begin() + 40 * 2048);
+  Write(work / "installs.iso", image);
+  Check("content on a disc", [&] {
+    auto* kernel = Console(work / "on-disc");
+    auto* content = kernel->content_manager();
+    const auto type = xe::XContentType::kMarketplaceContent;
+    const auto disc = std::make_shared<xe::vfs::DiscImageDevice>("", work / "installs.iso");
+    xe::vfs::Entry* on_disc = disc->Initialize() ? disc->ResolvePath("a") : nullptr;
+    if (!on_disc) {
+      return false;
+    }
+    content->SetLoosePackages({{work / "installs.iso", "ABCDEF", 0x12345678, type, disc, on_disc}});
+    const auto listed = content->ListContent(1, 0, 0x12345678, type);
+    uint32_t license = 0;
+    if (listed.size() != 1 || listed[0].file_name() != "ABCDEF" || !content->ContentExists(0x1234, listed[0]) ||
+        content->OpenContent("DLC", 0x1234, listed[0], license)) {
+      return false;
+    }
+    xe::vfs::Entry* entry = kernel->file_system()->ResolvePath("DLC:\\file");
+    xe::vfs::File* file = nullptr;
+    Bytes read(0x4800), about;
+    size_t got = 0;
+    bool good = entry && !entry->Open(xe::vfs::FileAccess::kFileReadData, &file) && !file->ReadSync(read, 0, &got) && got == read.size() &&
+                read == Bytes(0x4800, 0x5A);
+    if (file) {
+      file->Destroy();
+    }
+    xe::kernel::xam::ContentAttributes attributes = {};
+    return good && !content->CloseContent("DLC") && !content->GetContentAttributes(0x1234, listed[0], &attributes) &&
+           attributes.size == package.size() && !content->GetContentMetadata(0x1234, listed[0], &about) &&
+           content->CreateContent("NEW", 0x1234, listed[0]) && content->DeleteContent(0x1234, listed[0]) && Read(work / "installs.iso") == image;
+  });
+}
+
 void Profiles(const fs::path& work) {
   using xe::kernel::kDashboardID;
   xe::kernel::xam::GpdInfoTitle title(0x11111111);
@@ -877,6 +917,7 @@ int main(int argc, char** argv) {
   Updates();
   Pausing();
   Loose(work);
+  OnDisc(work);
   Profiles(work);
   Sockets(work);
   std::printf("files: %d passed, %d failed\n", passed, failed);

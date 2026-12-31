@@ -117,6 +117,59 @@ for name, words, expected in (("made", signature, ("yes", "")), ("other", b"\3" 
     delta = struct.pack(">III20s16s", 0x58, 0x100, 1, hashlib.sha1(words).digest(), b"").ljust(0x58, b"\0")
     one = package("updates/" + name, kind=0xB0000, media=8, inside=("default.xexp", program(b"\4" * 256, [(0x5FF, delta)])))
     check("an update for another edition", fits(one, root / "unpacked") == [expected], fits(one, root / "unpacked"))
+
+# those on a disc that only installs them, which has the same program as its game's
+def image(name, tree):
+    data = bytearray(0x10800)
+
+    def folder(tree):
+        table, at, out = len(data), 0, bytearray()
+        data.extend(b"\xff" * 0x800)
+        for i, (called, what) in enumerate(tree.items(), 1):
+            if isinstance(what, dict):
+                sector, size, kind = *folder(what), 0x10
+            else:
+                sector, size, kind = len(data) // 0x800, len(what), 0x80
+                data.extend(what + bytes(-len(what) % 0x800))
+            at += (14 + len(called) + 3) // 4 * 4
+            out += struct.pack("<HHIIBB", 0, at // 4 if i < len(tree) else 0, sector, size, kind, len(called)) + called.encode()
+            out += b"\xff" * (at - len(out))
+        data[table:table + len(out)] = out
+        return table // 0x800, 0x800
+
+    data[0x10000:0x1001C] = b"MICROSOFT*XBOX*MEDIA" + struct.pack("<II", *folder(tree))
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def info(path):
+    done = subprocess.run([program_path, "info", str(path)], capture_output=True, text=True, env={**os.environ, "XENIA_POGUE_DATA": str(data)})
+    return [(g["title_id"], g["disc_extras"]) for g in json.loads(done.stdout)]
+
+
+xex = (root / "unpacked/default.xex").read_bytes()
+packs = [package("packs/one", words="First pack").read_bytes(), package("packs/two", words="Second pack", content_id=b"\5" * 20).read_bytes()]
+its_own = lambda all: {"default.xex": xex, "content": {"0000000000000000": {"12345678": {"00000002": all}}}}
+installs = image("two discs/installs.iso", its_own({"one": packs[0], "two": packs[1]}))
+plays = image("two discs/plays.iso", {"default.xex": xex, "a file": b"x"})
+on_disc = lambda p, *more: json.loads(run("list", p, "--discs", *more)[1])
+found = on_disc(installs, "--game", plays)
+check("on a disc", [(f["name"], f["file"], f["path"], f["inside"], f["whole"], f["fits"]) for f in found] == [
+    (name, file, str(installs), "content\\0000000000000000\\12345678\\00000002\\" + inside, True, "yes")
+    for name, file, inside in (("First pack", "01" * 20 + "12", "one"), ("Second pack", "05" * 20 + "12", "two"))], found)
+check("where it is there", [installs.read_bytes()[f["offset"]:][:f["size"]] for f in found] == packs)
+check("a folder with discs", on_disc(root / "two discs") == on_disc(installs) and on_disc(plays) == [])
+check("discs only when they are asked for", json.loads(run("list", installs)[1]) == json.loads(run("list", root / "two discs")[1]) == [])
+check("on an unpacked disc", [(Path(f["path"]).name, "inside" in f) for f in on_disc(root / "unpacked")] == [("more", False), ("its own", False)], on_disc(root / "unpacked"))
+check("which discs have some", (info(installs), info(plays), info(root / "unpacked")) == ([("12345678", 2)], [("12345678", 0)], [("12345678", 1)]), info(installs))
+cut_short = root / "cut.iso"
+cut_short.write_bytes(installs.read_bytes()[:-0x1000])
+check("on a disc that is cut short", [(f["name"], f["whole"]) for f in on_disc(cut_short)] == [("First pack", True), ("Second pack", False)], on_disc(cut_short))
+cut_short.write_bytes(installs.read_bytes()[:found[1]["offset"] + 0x1000])
+check("on a disc that ends before one says what it is", [f["name"] for f in on_disc(cut_short)] == ["First pack"], on_disc(cut_short))
+
 own = package("updates/own", kind=0xB0000, media=7)
 exact = lambda f: {Path(i["path"]).name: (i["fits"], i["exact"]) for i in json.loads(run("list", f, "--game", root / "unpacked")[1])}
 check("made for this very edition", exact(root / "updates") == {"made": ("yes", False), "other": ("no", False), "own": ("yes", True)}, exact(root / "updates"))

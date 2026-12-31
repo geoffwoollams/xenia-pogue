@@ -87,13 +87,14 @@ constexpr char kUsage[] =
     "  xenia-pogue content installed [TITLE_ID] those that are installed\n"
     "  xenia-pogue content install PATH         installs those at PATH: the files stay as they are\n"
     "  xenia-pogue content remove TITLE_ID FILE removes an installed one\n"
+    "      --discs          with list: also those on the discs at PATH, which can be images\n"
     "      --game GAME      with list and install: whether they fit the game there\n"
     "      --progress       with install: how far it is\n"
     "  xenia-pogue controllers                  the controllers plugged in, as JSON\n"
     "  xenia-pogue launch PATH [OPTION...]      runs a game until it is closed\n"
     "      --title NAME         the window's title\n"
     "      --disc PATH          a disc of the game's set, in order; once for each\n"
-    "      --content PATH       downloadable content or an update, used from where it is; once for each\n"
+    "      --content PATH       downloadable content, an update or a disc with some, used from where it is; once for each\n"
     "      --patch NAME         turns a patch on\n"
     "      --player DEVICE=N    gives a controller's id, or keyboard, to player N; the rest are player 1's\n"
     "      --only-players       leaves every device that no --player names alone, and hears the others with another\n"
@@ -294,7 +295,8 @@ class Game {
     }
     std::vector<xe::kernel::xam::ContentManager::LoosePackage> packages;
     for (Package& package : Packages(launch_.content)) {
-      packages.push_back({std::move(package.path), std::move(package.file), package.title_id, xe::XContentType(package.type)});
+      packages.push_back({std::move(package.path), std::move(package.file), package.title_id, xe::XContentType(package.type), std::move(package.disc),
+                          package.entry});
     }
     emulator_->kernel_state()->content_manager()->SetLoosePackages(std::move(packages));
     if (XFAILED(emulator_->SetupSubsystems())) {

@@ -12,6 +12,7 @@
 #include <map>
 #include <optional>
 
+#include "content.h"
 #include "processor.h"
 #include "third_party/fmt/include/fmt/format.h"
 #include "third_party/rapidjson/include/rapidjson/prettywriter.h"
@@ -371,6 +372,9 @@ int PrintGames(const fs::path& given, const fs::path& icon_folder) {
     json.EndArray();
     json.Key("disc_count");
     json.Uint(first.count);
+    // A disc with some has the same program as its game's, and can be there only to install them. Those of a set never are
+    json.Key("disc_extras");
+    json.Uint64(first.count > 1 ? 0 : ExtrasOnDisc(first.path, first.title_id));
     json.EndObject();
   }
   json.EndArray();

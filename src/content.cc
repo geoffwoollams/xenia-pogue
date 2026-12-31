@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <set>
 
@@ -27,6 +28,7 @@
 #include "xenia/base/math.h"
 #include "xenia/cpu/xex_module.h"
 #include "xenia/vfs/devices/disc_image_device.h"
+#include "xenia/vfs/devices/disc_image_entry.h"
 #include "xenia/vfs/devices/disc_zarchive_device.h"
 #include "xenia/vfs/devices/host_path_device.h"
 #include "xenia/vfs/devices/xcontent_container_device.h"
@@ -59,6 +61,10 @@ struct Item {
   std::string game;
   std::string file;  // what it is called where it is installed
   bool whole = true;
+  // Of one that is a file on a disc, whose image |path| is
+  std::shared_ptr<xe::vfs::Device> disc;
+  xe::vfs::Entry* entry = nullptr;
+  std::optional<uint64_t> offset;  // in the image, where it lies there in one piece
 };
 
 // What everybody on the console has
@@ -89,16 +95,21 @@ uint64_t Blocks(uint64_t own, uint64_t copies) {
   return all;
 }
 
-std::optional<Item> ReadItem(const fs::path& path) try {
-  const auto header = Device::ReadContainerHeader(path);
+// The package itself, to be read
+std::unique_ptr<Device> Open(const Item& item) {
+  return item.entry ? Device::CreateContentDevice("", item.entry) : Device::CreateContentDevice("", item.path);
+}
+
+// |name|: what the file is called, whose first |size| bytes are there
+std::optional<Item> Describe(const fs::path& path, const xe::vfs::XContentContainerHeader* header, const std::string& name, uint64_t size) {
   if (!header || !header->content_header.is_magic_valid()) {
     return {};
   }
-  const auto about = xe::vfs::ExtractStfsMetadata(path, SystemLanguage());
+  const auto about = xe::vfs::ExtractStfsMetadata(*header, SystemLanguage());
   if (!about || (about->content_type != kExtra && about->content_type != kUpdate) || !about->title_id) {
     return {};
   }
-  Item item{path, about->content_type, about->title_id, about->media_id, fs::file_size(path), about->display_name, about->title_name};
+  Item item{path, about->content_type, about->title_id, about->media_id, size, about->display_name, about->title_name};
   // The console calls it by what is in it, whatever the player's file is called
   std::string id;
   for (const uint8_t byte : header->content_header.content_id) {
@@ -106,19 +117,100 @@ std::optional<Item> ReadItem(const fs::path& path) try {
   }
   if (id.find_first_not_of('0') != id.npos) {
     item.file = (id + fmt::format("{:08X}", item.title_id)).substr(0, kLongestName);
-  } else if (IsFileName(path.filename().string())) {
-    item.file = path.filename().string();
+  } else if (IsFileName(name)) {
+    item.file = name;
   }
   const auto& metadata = header->content_metadata;
   item.whole = !item.file.empty() && metadata.volume_type == xe::vfs::XContentVolumeType::kStfs &&
                item.size >= xe::round_up(uint64_t(header->content_header.header_size), kBlock) +
                                 Blocks(metadata.volume_descriptor.stfs.total_block_count, header->is_package_readonly() ? 1 : 2) * kBlock;
   return item;
+}
+
+std::optional<Item> ReadItem(const fs::path& path) try {
+  const auto header = Device::ReadContainerHeader(path);
+  return header ? Describe(path, header.get(), path.filename().string(), fs::file_size(path)) : std::nullopt;
 } catch (const std::exception&) {
   return {};
 }
 
-void Search(const fs::path& folder, int depth, std::vector<Item>& found) {
+std::string Extension(const fs::path& path) {
+  std::string extension = path.extension().string();
+  std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return std::tolower(c); });
+  return extension;
+}
+
+// What a game is on: a disc's image, an unpacked disc or a package
+std::unique_ptr<xe::vfs::Device> DiscAt(const fs::path& path) {
+  const std::string extension = Extension(path);
+  if (extension == ".xex") {
+    return std::make_unique<xe::vfs::HostPathDevice>("", path.parent_path(), true);
+  }
+  if (extension == ".iso") {
+    return std::make_unique<xe::vfs::DiscImageDevice>("", path);
+  }
+  if (extension == ".zar") {
+    return std::make_unique<xe::vfs::DiscZarchiveDevice>("", path);
+  }
+  return Device::CreateContentDevice("", path);
+}
+
+// The packages in a folder of a disc
+void SearchDisc(const fs::path& path, const std::shared_ptr<xe::vfs::Device>& disc, const xe::vfs::Entry& folder, int depth, std::vector<Item>& found) {
+  for (const auto& entry : folder.children()) {
+    if (entry->attributes() & xe::vfs::kFileAttributeDirectory) {
+      if (depth < 12) {
+        SearchDisc(path, disc, *entry, depth + 1, found);
+      }
+      continue;
+    }
+    uint64_t there = entry->size();
+    std::optional<uint64_t> offset;
+    if (const auto* on_image = dynamic_cast<const xe::vfs::DiscImageEntry*>(entry.get())) {
+      // (an image can be cut short)
+      offset = on_image->data_offset();
+      there = std::min<uint64_t>(there, on_image->mmap()->size() - std::min<uint64_t>(*offset, on_image->mmap()->size()));
+    }
+    if (there < sizeof(xe::vfs::XContentContainerHeader)) {
+      continue;
+    }
+    const auto header = Device::ReadContainerHeader(entry.get());
+    if (auto item = Describe(path, header.get(), entry->name(), there)) {
+      item->whole = item->whole && there == entry->size();
+      item->disc = disc;
+      item->entry = entry.get();
+      item->offset = offset;
+      found.push_back(std::move(*item));
+    }
+  }
+}
+
+void Search(const fs::path& folder, int depth, bool discs, std::vector<Item>& found);
+
+// Those on a disc, which has them in the folder a console has them in
+void SearchDisc(const fs::path& path, std::vector<Item>& found) try {
+  if (Extension(path) == ".xex") {
+    std::error_code error;
+    for (const auto& entry : fs::directory_iterator(path.parent_path(), error)) {
+      if (std::error_code error; !strcasecmp(entry.path().filename().c_str(), "content") && entry.is_directory(error)) {
+        Search(entry.path(), 0, false, found);
+      }
+    }
+    return;
+  }
+  const std::shared_ptr<xe::vfs::Device> disc = DiscAt(path);
+  if (!disc || !disc->Initialize()) {
+    return;
+  }
+  if (const xe::vfs::Entry* content = disc->ResolvePath("content")) {
+    SearchDisc(path, disc, *content, 0, found);
+  }
+} catch (const std::exception&) {
+  // A damaged one, which mustn't keep the others from being found
+}
+
+// |discs|: also what is on the discs there
+void Search(const fs::path& folder, int depth, bool discs, std::vector<Item>& found) {
   std::vector<fs::path> files, folders;
   std::error_code error;
   fs::directory_iterator entries(folder, fs::directory_options::skip_permission_denied, error);
@@ -137,30 +229,34 @@ void Search(const fs::path& folder, int depth, std::vector<Item>& found) {
   }
   std::sort(files.begin(), files.end());
   std::sort(folders.begin(), folders.end());
-  if (fs::exists(folder / "default.xex", error)) {
+  if (!discs && fs::exists(folder / "default.xex", error)) {
     // A disc's own content, which the game finds there by itself
     std::erase_if(folders, [](const fs::path& f) { return !strcasecmp(f.filename().c_str(), "content"); });
   }
   for (const fs::path& file : files) {
     if (auto item = ReadItem(file)) {
       found.push_back(std::move(*item));
+    } else if (discs && Extension(file) != ".xex") {
+      SearchDisc(file, found);
     }
   }
   if (depth < 12) {
     for (const fs::path& next : folders) {
-      Search(next, depth + 1, found);
+      Search(next, depth + 1, discs, found);
     }
   }
 }
 
-std::vector<Item> At(const fs::path& given) {
+std::vector<Item> At(const fs::path& given, bool discs = false) {
   std::error_code error;
   const fs::path path = fs::absolute(given, error);
   std::vector<Item> found;
   if (fs::is_directory(path, error)) {
-    Search(path, 0, found);
+    Search(path, 0, discs, found);
   } else if (auto item = ReadItem(path)) {
     found.push_back(std::move(*item));
+  } else if (discs) {
+    SearchDisc(path, found);
   }
   return found;
 }
@@ -236,23 +332,12 @@ std::vector<uint8_t> HeadersOf(std::unique_ptr<xe::vfs::Device> device, const ch
 }
 
 std::vector<uint8_t> GameHeaders(const fs::path& path) {
-  std::string extension = path.extension().string();
-  std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return std::tolower(c); });
-  if (extension == ".xex") {
-    return HeadersOf(std::make_unique<xe::vfs::HostPathDevice>("", path.parent_path(), true), path.filename().c_str());
-  }
-  if (extension == ".iso") {
-    return HeadersOf(std::make_unique<xe::vfs::DiscImageDevice>("", path), "default.xex");
-  }
-  if (extension == ".zar") {
-    return HeadersOf(std::make_unique<xe::vfs::DiscZarchiveDevice>("", path), "default.xex");
-  }
-  return HeadersOf(Device::CreateContentDevice("", path), "default.xex");
+  return HeadersOf(DiscAt(path), Extension(path) == ".xex" ? path.filename().c_str() : "default.xex");
 }
 
 // Whether the game's program takes this update, in the way that is decided when it starts. Nothing where that can't be told
 std::optional<bool> Takes(const GameId& game, const Item& update) try {
-  const std::vector<uint8_t> patch = HeadersOf(Device::CreateContentDevice("", update.path), "default.xexp");
+  const std::vector<uint8_t> patch = HeadersOf(Open(update), "default.xexp");
   const std::vector<uint8_t> program = patch.empty() ? patch : GameHeaders(game.path);
   if (program.empty()) {
     return {};
@@ -287,6 +372,14 @@ void Print(const std::vector<Item>& items, const std::optional<std::vector<GameI
     Add(json, "file", item.file);
     json.Key("size");
     json.Uint64(item.size);
+    if (item.entry) {
+      // On a disc, whose image |path| is
+      Add(json, "inside", item.entry->path());
+      if (item.offset) {
+        json.Key("offset");
+        json.Uint64(*item.offset);
+      }
+    }
     json.Key("whole");
     json.Bool(item.whole);
     std::error_code error;
@@ -468,30 +561,40 @@ int Remove(const std::string& title, const std::string& file) {
 std::vector<Package> Packages(const std::vector<fs::path>& paths) {
   std::vector<Package> all;
   for (const fs::path& path : paths) {
-    const std::vector<Item> found = At(path);
+    // Of a folder with games in it, only what is beside them: a disc's own is that game's, unless the disc itself is given
+    std::error_code error;
+    const std::vector<Item> found = At(path, !fs::is_directory(path, error) || fs::exists(path / "default.xex", error));
     if (found.empty()) {
       XELOGW("No downloadable content or update at {}", xe::strip_pii(xe::path_to_utf8(path)));
     }
     for (const Item& item : found) {
-      const auto device = item.whole ? Device::CreateContentDevice("", item.path) : nullptr;
+      const auto device = item.whole ? Open(item) : nullptr;
       if (!device || !device->Initialize()) {
         XELOGW("Left out, as it is damaged or incomplete: {}", xe::strip_pii(xe::path_to_utf8(item.path)));
         continue;
       }
       XELOGI("Used where it is: {} ({:08X}, {:08X}/{})", xe::strip_pii(xe::path_to_utf8(item.path)), item.title_id, item.type, item.file);
-      all.push_back({item.path, item.file, item.title_id, item.type});
+      all.push_back({item.path, item.file, item.title_id, item.type, item.disc, item.entry});
     }
   }
   return all;
 }
 
+size_t ExtrasOnDisc(const fs::path& disc, uint32_t title_id) {
+  std::vector<Item> found;
+  SearchDisc(disc, found);
+  return size_t(std::count_if(found.begin(), found.end(), [&](const Item& item) { return item.type == kExtra && item.title_id == title_id; }));
+}
+
 int Content(const std::vector<std::string>& args) {
   std::vector<std::string> rest;
   std::optional<std::vector<GameId>> games;
-  bool progress = false;
+  bool progress = false, discs = false;
   for (size_t i = 0; i < args.size(); ++i) {
     if (args[i] == "--progress") {
       progress = true;
+    } else if (args[i] == "--discs") {
+      discs = true;
     } else if (args[i] == "--game" && i + 1 < args.size()) {
       games = GamesAt(args[++i]);
       if (games->empty()) {
@@ -506,7 +609,7 @@ int Content(const std::vector<std::string>& args) {
   }
   const std::string what = rest.empty() ? "" : rest[0];
   if (what == "list" && rest.size() == 2) {
-    Print(At(rest[1]), games);
+    Print(At(rest[1], discs), games);
     return 0;
   }
   if (what == "installed" && (rest.size() == 1 || (rest.size() == 2 && IsHex(rest[1], 8)))) {
