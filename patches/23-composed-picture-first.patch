@@ -1,0 +1,38 @@
+diff --git a/src/xenia/gpu/pipeline_creation_queue.h b/src/xenia/gpu/pipeline_creation_queue.h
+index aa6f71c13c..6ac5cb1fef 100644
+--- a/src/xenia/gpu/pipeline_creation_queue.h
++++ b/src/xenia/gpu/pipeline_creation_queue.h
+@@ -182,6 +182,33 @@ class PipelineCreationQueue {
+     queue_.push_front(std::move(entry));
+   }
+ 
++  // Has the request |match| picks built before the rest and stored as soon as
++  // it is, whatever was queued before it, without waiting for it.
++  template <typename Match>
++  void StoreOnceCreated(Match match) {
++    auto matches = [&](const std::pair<uint32_t, TRequest>& entry) {
++      return match(entry.second);
++    };
++    uint32_t sequence;
++    {
++      std::lock_guard<std::mutex> lock(lock_);
++      auto queued = std::find_if(queue_.begin(), queue_.end(), matches);
++      if (queued != queue_.end()) {
++        sequence = queued->first;
++        auto entry = std::move(*queued);
++        queue_.erase(queued);
++        queue_.push_front(std::move(entry));
++      } else {
++        auto taken = std::find_if(taken_.begin(), taken_.end(), matches);
++        if (taken == taken_.end()) {
++          return;
++        }
++        sequence = taken->first;
++      }
++    }
++    publish_order_.Expedite(sequence, StoreCreated());
++  }
++
+   // Returns once the request |match| picks is stored, so everything queued in
+   // order before it is too. Meanwhile, those still queued are created here
+   // with |context|.

@@ -1,5 +1,5 @@
 diff --git a/src/xenia/gpu/vulkan/vulkan_command_processor.cc b/src/xenia/gpu/vulkan/vulkan_command_processor.cc
-index e9e8b0d404..49d02982d0 100644
+index e9e8b0d404..27b7d663b9 100644
 --- a/src/xenia/gpu/vulkan/vulkan_command_processor.cc
 +++ b/src/xenia/gpu/vulkan/vulkan_command_processor.cc
 @@ -15,6 +15,7 @@
@@ -88,7 +88,21 @@ index e9e8b0d404..49d02982d0 100644
      return;
    }
    if (GetCompletedSubmission() + kMaxQueuedSubmissions + 1 <
-@@ -4570,10 +4603,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
+@@ -4089,6 +4122,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
+   EndInlinePipelineWork(inline_work_start, *render_target_cache_,
+                         stand_in_wait_reason, *vertex_shader, pixel_shader);
+ 
++  if (pipeline->creation_pending.load(std::memory_order_acquire) &&
++      pixel_shader &&
++      draw_util::IsOpaqueColorOnlyDraw(regs, normalized_depth_control,
++                                       normalized_color_mask)) {
++    pipeline_cache_->StorePipelineOnceCreated(pipeline);
++  }
++
+   // A draw without a stand-in binds a pipeline still being created late, as
+   // the submission waits for all of those together, created in parallel. So
+   // does any draw of a pipeline the submission waits for anyway, rather than
+@@ -4570,10 +4610,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
          // Mask to physical like the shader - the guest may use a mirror window.
          uint32_t vfetch_start = xenos::CpuToGpu(vfetch_constant.address << 2);
          uint32_t vfetch_length = vfetch_constant.size << 2;
@@ -103,7 +117,7 @@ index e9e8b0d404..49d02982d0 100644
            draw_util::GetVertexFetchReadRange(
                regs, *vertex_shader,
                primitive_processing_result.host_vertex_shader_type, vfetch_index,
-@@ -6238,6 +6271,19 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -6238,6 +6278,19 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
    bool is_closing_frame = is_swap && frame_open_;
  
    if (is_closing_frame) {
