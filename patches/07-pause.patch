@@ -170,7 +170,7 @@ index 4a5f89455a..5ba6a5cdd4 100644
            // performed so the wait is for the submission the signal is held
            // for. Without one the guest's vblank callback may write what is
 diff --git a/src/xenia/kernel/guest_scheduler.cc b/src/xenia/kernel/guest_scheduler.cc
-index f7d26387cf..e0b698d497 100644
+index f7d26387cf..01648d3fd3 100644
 --- a/src/xenia/kernel/guest_scheduler.cc
 +++ b/src/xenia/kernel/guest_scheduler.cc
 @@ -511,6 +511,11 @@ void GuestScheduler::ResumeThread(XThread* thread) {
@@ -185,7 +185,146 @@ index f7d26387cf..e0b698d497 100644
  void GuestScheduler::SuspendThread(XThread* thread) {
    assert_not_null(thread);
    if (!started_.load() || stopped_.load()) {
-@@ -2181,7 +2186,10 @@ void GuestScheduler::WatchdogLoop() {
+@@ -1541,14 +1546,98 @@ void GuestScheduler::WakeForSignal(const XObject* object) {
+         running->scheduler_links().repoll_preempt = true;
+         running->thread_state()->context()->preempt_requested = 1;
+       }
++      if (!running && !cpu.signal_ticket.load()) {
++        cpu.signal_ticket.store(++last_signal_ticket_);
++      }
+       wake[i] = true;
+     }
+   }
++  if (t_current_cpu >= 0) {
++    // The host may stop this one as soon as another wakes, so it is in the
++    // middle of its step until all are awake.
++    cpus_[t_current_cpu].step_ns.store(INT64_MAX);
++  }
+   for (int i = 0; i < kMaxCpus; ++i) {
+     if (wake[i] && cpus_[i].parked.load() && cpus_[i].ready_event) {
+       cpus_[i].ready_event->Set();
+     }
+   }
++  if (t_current_cpu >= 0) {
++    MarkStep(t_current_cpu);
++  }
++}
++
++void GuestScheduler::MarkStep(int cpu_index) {
++  Cpu& cpu = cpus_[cpu_index];
++  if (cpu.own_run_watch) {
++    cpu.step_ns.store(cpu.own_run_watch->run_time_ns());
++  }
++}
++
++void GuestScheduler::LetOthersCatchUp(int cpu_index, uint64_t ticket) {
++  // Enough for what a title does between a signal and its next wait.
++  constexpr int64_t kCatchUpNs = 20000;
++  constexpr uint64_t kMaxWaitMs = 20;
++  struct {
++    // Of the signal that the other one has not started its thread for yet.
++    uint64_t ticket;
++    int64_t step_ns;
++  } others[kMaxCpus];
++  auto caught_up = [&](int i) {
++    const Cpu& other = cpus_[i];
++    const xe::threading::RunWatch* watch = other.run_watch.load();
++    if (others[i].step_ns == INT64_MAX) {
++      others[i].step_ns = other.step_ns.load();
++    }
++    return other.parked.load() || other.signal_ticket.load() ||
++           watch->run_time_ns() - others[i].step_ns >= kCatchUpNs ||
++           !watch->runnable();
++  };
++  uint32_t behind = 0;
++  for (int i = 0; i < kMaxCpus; ++i) {
++    const Cpu& other = cpus_[i];
++    if (i == cpu_index || !other.run_watch.load()) {
++      continue;
++    }
++    others[i].ticket = other.signal_ticket.load();
++    others[i].step_ns = other.step_ns.load();
++    // The one signalled first goes first, so none wait in a circle.
++    if (others[i].ticket ? others[i].ticket < ticket : !caught_up(i)) {
++      behind |= uint32_t(1) << i;
++    }
++  }
++  uint64_t end = 0;
++  for (uint32_t round = 0; behind; ++round) {
++    // One that has a core has moved on after a few looks. Never by yielding:
++    // on a busy host that gives the core away for a whole time slice.
++    if (round >= 8) {
++      xe::threading::NanoSleep(20000);
++    }
++    for (int i = 0; i < kMaxCpus; ++i) {
++      if (!(behind & (uint32_t(1) << i))) {
++        continue;
++      }
++      if (others[i].ticket) {
++        if (cpus_[i].signal_ticket.load() == others[i].ticket) {
++          continue;
++        }
++        others[i].ticket = 0;
++        others[i].step_ns = cpus_[i].step_ns.load();
++      }
++      if (caught_up(i)) {
++        behind &= ~(uint32_t(1) << i);
++      }
++    }
++    if (!behind) {
++      break;
++    }
++    const uint64_t now = Clock::QueryHostUptimeMillis();
++    if (!end) {
++      end = now + kMaxWaitMs;
++    } else if (now >= end || shutting_down_.load()) {
++      break;
++    }
++  }
+ }
+ 
+ void GuestScheduler::NotifyThreadExited(XThread* thread) {
+@@ -1797,6 +1886,8 @@ void GuestScheduler::RereadyBlocked(int cpu_index) {
+ 
+ void GuestScheduler::RunLoop(int cpu_index) {
+   t_current_cpu = cpu_index;
++  cpus_[cpu_index].own_run_watch = std::make_unique<xe::threading::RunWatch>();
++  cpus_[cpu_index].run_watch.store(cpus_[cpu_index].own_run_watch.get());
+   Profiler::ThreadEnter(
+       ("GuestScheduler CPU " + std::to_string(cpu_index)).c_str());
+   Cpu& cpu = cpus_[cpu_index];
+@@ -1819,6 +1910,13 @@ void GuestScheduler::RunLoop(int cpu_index) {
+ 
+     XThread* next = DequeueReady(cpu_index);
+     if (next) {
++      if (const uint64_t ticket = cpu.signal_ticket.load()) {
++        // On the console every CPU has hardware of its own: the thread that
++        // signals has long gone on when the signalled one starts.
++        LetOthersCatchUp(cpu_index, ticket);
++        MarkStep(cpu_index);
++        cpu.signal_ticket.store(0);
++      }
+       // Honor an affinity change that landed while it was queued or running
+       // here. Safe now, an off-CPU thread's context is saved.
+       int home = CpuOf(next);
+@@ -1862,6 +1960,7 @@ void GuestScheduler::RunLoop(int cpu_index) {
+     cpu.parked.store(true);
+     bool have_blocked;
+     bool have_work;
++    uint64_t ticket_before = cpu.signal_ticket.load();
+     {
+       std::lock_guard<std::mutex> lock(lock_);
+       have_blocked = cpu.blocked_head != nullptr;
+@@ -1872,6 +1971,8 @@ void GuestScheduler::RunLoop(int cpu_index) {
+       cpu.parked.store(false);
+       continue;
+     }
++    // Whatever the signal was, nothing here can run for it.
++    cpu.signal_ticket.compare_exchange_strong(ticket_before, 0);
+     if (!have_blocked) {
+       if (dispatched_any_.load()) {
+         xe::threading::Wait(cpu.ready_event.get());
+@@ -2181,7 +2282,10 @@ void GuestScheduler::WatchdogLoop() {
      period_us = kMinWatchdogPeriodUs;
    }
    while (!shutting_down_.load()) {
@@ -197,7 +336,7 @@ index f7d26387cf..e0b698d497 100644
        // Event wait so Shutdown's Set is observed immediately.
        xe::threading::Wait(watchdog_event_.get(),
                            std::chrono::milliseconds(period_us / 1000));
-@@ -2197,7 +2205,8 @@ void GuestScheduler::WatchdogLoop() {
+@@ -2197,7 +2301,8 @@ void GuestScheduler::WatchdogLoop() {
      // Only meaningful once something has been dispatched, so a title still
      // loading is not reported.
      uint32_t frame = xe::logging::GetFrameNumber();
@@ -208,7 +347,7 @@ index f7d26387cf..e0b698d497 100644
        no_progress_ticks_ = 0;
        no_progress_reported_ = false;
 diff --git a/src/xenia/kernel/guest_scheduler.h b/src/xenia/kernel/guest_scheduler.h
-index 7a9185cf46..649b36f6cb 100644
+index 7a9185cf46..518c2eac6c 100644
 --- a/src/xenia/kernel/guest_scheduler.h
 +++ b/src/xenia/kernel/guest_scheduler.h
 @@ -74,6 +74,9 @@ class GuestScheduler {
@@ -229,6 +368,41 @@ index 7a9185cf46..649b36f6cb 100644
  
    // Per-CPU dispatch state, each driven by its own host thread. Ready and
    // blocked fibers are intrusive FIFOs linked through
+@@ -242,6 +246,16 @@ class GuestScheduler {
+     // anyway. RunLoop re-checks them after setting this, so a wake that only
+     // saw it false is never slept through.
+     std::atomic<bool> parked{false};
++    // Of the first signal for a thread that waits here since this one had
++    // nothing to run, until it runs one. 0 if there was none. They rise.
++    std::atomic<uint64_t> signal_ticket{0};
++    // Its run time when it last signalled another one or started a thread that
++    // was signalled, INT64_MAX while it signals.
++    std::atomic<int64_t> step_ns{0};
++    // Of the dispatch thread, which makes it, null before that. The pointer
++    // for the others is given out once it is complete.
++    std::unique_ptr<const xe::threading::RunWatch> own_run_watch;
++    std::atomic<const xe::threading::RunWatch*> run_watch{nullptr};
+     // Counts fiber dispatches on this CPU, so a yielder can tell whether
+     // anything else ran before it resumed.
+     std::atomic<uint64_t> switch_seq{0};
+@@ -287,7 +301,17 @@ class GuestScheduler {
+   int UnwaitForSuspendLocked(XThread* thread);
+   // Wakes CPU |cpu_index| if its dispatch thread sleeps, ignoring -1.
+   void WakeCpu(int cpu_index);
++  // Notes that |cpu_index| has just signalled a thread of another CPU, or
++  // starts one that was signalled.
++  void MarkStep(int cpu_index);
++  // Before |cpu_index| runs a thread after a signal: if the host has stopped
++  // the dispatch thread of another CPU right after such a step, lets that one
++  // go on first. The console's CPUs all run at once, and titles count on none
++  // falling behind.
++  void LetOthersCatchUp(int cpu_index, uint64_t ticket);
+   void RunLoop(int cpu_index);
++  // Guarded by lock_.
++  uint64_t last_signal_ticket_ = 0;
+   // Raises preempt_requested on any CPU whose running fiber outlived its
+   // slice, since a dispatch thread cannot tick while it runs a fiber.
+   void WatchdogLoop();
 diff --git a/src/xenia/kernel/kernel_state.cc b/src/xenia/kernel/kernel_state.cc
 index 6b89f9d68a..26c528b6e4 100644
 --- a/src/xenia/kernel/kernel_state.cc

@@ -235,13 +235,30 @@ index e0a6630214..02a800f6d7 100644
  
  bool SetProcessPriorityClass(const uint32_t priority_class) { return true; }
 diff --git a/src/xenia/base/threading.h b/src/xenia/base/threading.h
-index 1f2e90137c..70a6c32d73 100644
+index 1f2e90137c..581aaa0aaa 100644
 --- a/src/xenia/base/threading.h
 +++ b/src/xenia/base/threading.h
-@@ -119,6 +119,13 @@ void set_name(const std::string_view name);
+@@ -119,6 +119,30 @@ void set_name(const std::string_view name);
  // Yields the current thread to the scheduler. Maybe.
  void MaybeYield();
  
++// Tells other threads whether the one it was made on is kept from running by
++// the host.
++class RunWatch {
++ public:
++  // For the calling thread.
++  RunWatch();
++  ~RunWatch();
++  // Time it has spent on a core in nanoseconds, -1 if the host doesn't tell.
++  int64_t run_time_ns() const;
++  // Whether it would run if it had a core, rather than sleep.
++  bool runnable() const;
++
++ private:
++  int64_t clock_ = -1;
++  int state_file_ = -1;
++};
++
 +// For each round of a guest loop that does nothing but wait. Once it has gone
 +// on without a break for a while, the thread naps for a moment each time, which
 +// leaves the power to the rest of the machine: a processor and GPU in one
@@ -253,10 +270,26 @@ index 1f2e90137c..70a6c32d73 100644
  void SyncMemory();
  
 diff --git a/src/xenia/base/threading_posix.cc b/src/xenia/base/threading_posix.cc
-index 9057a87582..756e6e193b 100644
+index 9057a87582..e68763e0a5 100644
 --- a/src/xenia/base/threading_posix.cc
 +++ b/src/xenia/base/threading_posix.cc
-@@ -117,6 +117,27 @@ void MaybeYield() {
+@@ -14,6 +14,7 @@
+ #include "xenia/base/platform.h"
+ #include "xenia/base/threading_timer_queue.h"
+ 
++#include <fcntl.h>
+ #include <pthread.h>
+ #include <sched.h>
+ #include <signal.h>
+@@ -23,6 +24,7 @@
+ #include <array>
+ #include <atomic>
+ #include <cstddef>
++#include <cstdio>
+ #include <cstring>
+ #include <ctime>
+ #include <limits>
+@@ -117,6 +119,74 @@ void MaybeYield() {
    __sync_synchronize();
  }
  
@@ -281,9 +314,73 @@ index 9057a87582..756e6e193b 100644
 +  last_round = now;
 +}
 +
++#if XE_PLATFORM_LINUX
++RunWatch::RunWatch() {
++  clockid_t clock;
++  if (pthread_getcpuclockid(pthread_self(), &clock)) {
++    return;
++  }
++  char path[64];
++  std::snprintf(path, sizeof(path), "/proc/self/task/%ld/stat",
++                long(syscall(SYS_gettid)));
++  state_file_ = open(path, O_RDONLY | O_CLOEXEC);
++  if (state_file_ >= 0) {
++    clock_ = clock;
++  }
++}
++
++RunWatch::~RunWatch() {
++  if (state_file_ >= 0) {
++    close(state_file_);
++  }
++}
++
++int64_t RunWatch::run_time_ns() const {
++  timespec time;
++  if (state_file_ < 0 || clock_gettime(clockid_t(clock_), &time)) {
++    return -1;
++  }
++  return int64_t(time.tv_sec) * 1000000000 + time.tv_nsec;
++}
++
++bool RunWatch::runnable() const {
++  // id (name) state ...
++  char stat[64];
++  const ssize_t length = pread(state_file_, stat, sizeof(stat) - 1, 0);
++  if (length <= 0) {
++    return false;
++  }
++  stat[length] = 0;
++  const char* const name_end = std::strrchr(stat, ')');
++  return name_end && name_end[1] == ' ' && name_end[2] == 'R';
++}
++#else
++RunWatch::RunWatch() = default;
++RunWatch::~RunWatch() = default;
++int64_t RunWatch::run_time_ns() const { return -1; }
++bool RunWatch::runnable() const { return false; }
++#endif
++
  void SyncMemory() { __sync_synchronize(); }
  
  static void SleepFor(timespec rqtp) {
+diff --git a/src/xenia/base/threading_win.cc b/src/xenia/base/threading_win.cc
+index a9c1bf9621..9957fdcf3a 100644
+--- a/src/xenia/base/threading_win.cc
++++ b/src/xenia/base/threading_win.cc
+@@ -172,6 +172,12 @@ void NanoSleep(int64_t ns) {
+   }
+   NtDelayExecutionPointer.invoke(0, &in_nt_increments);
+ }
++
++RunWatch::RunWatch() = default;
++RunWatch::~RunWatch() = default;
++int64_t RunWatch::run_time_ns() const { return -1; }
++bool RunWatch::runnable() const { return false; }
++
+ void SyncMemory() { MemoryBarrier(); }
+ 
+ void Sleep(std::chrono::microseconds duration) {
 diff --git a/src/xenia/cpu/ppc/ppc_frontend.cc b/src/xenia/cpu/ppc/ppc_frontend.cc
 index ece8e79254..457b79b71a 100644
 --- a/src/xenia/cpu/ppc/ppc_frontend.cc
