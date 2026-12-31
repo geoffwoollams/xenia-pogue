@@ -1,5 +1,5 @@
 diff --git a/src/xenia/memory.cc b/src/xenia/memory.cc
-index 34d1e26b95..edc17c4a36 100644
+index 34d1e26b95..3210281fcf 100644
 --- a/src/xenia/memory.cc
 +++ b/src/xenia/memory.cc
 @@ -16,7 +16,7 @@
@@ -27,3 +27,27 @@ index 34d1e26b95..edc17c4a36 100644
    }
    return 0;
  }
+@@ -4023,6 +4032,7 @@ bool PhysicalHeap::TriggerCallbacks(
+     unwatch_last =
+         std::min(unwatch_last, (physical_address_start + physical_length - 1) |
+                                    (kMaxUnwatchExcess - 1));
++    const uint32_t written_page_last = system_page_last;
+     // Convert to heap-relative addresses.
+     unwatch_first = xe::sat_sub(unwatch_first, physical_address_offset);
+     unwatch_last = xe::sat_sub(unwatch_last, physical_address_offset);
+@@ -4035,6 +4045,15 @@ bool PhysicalHeap::TriggerCallbacks(
+     assert_true(unwatch_first <= unwatch_last);
+     system_page_first = unwatch_first >> system_page_shift_;
+     system_page_last = unwatch_last >> system_page_shift_;
++    // A page with a read watch may have something to wait for, so only a write to
++    // the page itself drops it.
++    for (uint32_t i = written_page_last + 1; i <= system_page_last; ++i) {
++      if (system_page_flags_[i >> 6].notify_on_read &
++          (uint64_t(1) << (i & 63))) {
++        system_page_last = i - 1;
++        break;
++      }
++    }
+     block_index_first = system_page_first >> 6;
+     block_index_last = system_page_last >> 6;
+   }

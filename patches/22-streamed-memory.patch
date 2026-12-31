@@ -1,0 +1,81 @@
+diff --git a/src/xenia/gpu/shared_memory.cc b/src/xenia/gpu/shared_memory.cc
+index 62655ca652..a4ee32fdd7 100644
+--- a/src/xenia/gpu/shared_memory.cc
++++ b/src/xenia/gpu/shared_memory.cc
+@@ -739,9 +739,40 @@ std::pair<uint32_t, uint32_t> SharedMemory::MemoryInvalidationCallbackThunk(
+       ->MemoryInvalidationCallback(physical_address_start, length, exact_range);
+ }
+ 
++uint32_t SharedMemory::GetStreamedPageLast(uint32_t page_last) const {
++  // 64 KB with 4 KB pages.
++  constexpr uint32_t kWindowPages = 16;
++  uint32_t last = std::min(page_last | (kWindowPages - 1),
++                           (kBufferSize - 1) >> page_size_log2_);
++  // Data of the GPU's own can't be uploaded again.
++  for (uint32_t i = page_last + 1; i <= last; ++i) {
++    if (system_page_flags_valid_and_gpu_written_[i >> 6] &
++        (uint64_t(1) << (i & 63))) {
++      last = i - 1;
++      break;
++    }
++  }
++  if (last == page_last) {
++    return page_last;
++  }
++  // Nor is a texture loaded again before it is written to. The window is
++  // aligned, so all of it is in one bucket.
++  for (const WatchNode* node =
++           watch_buckets_[page_last << page_size_log2_ >> kWatchBucketSizeLog2];
++       node != nullptr; node = node->bucket_node_next) {
++    const WatchRange* range = node->range;
++    if (range->page_last > page_last && range->page_first <= last) {
++      last = std::max(range->page_first, page_last + 1) - 1;
++      if (last == page_last) {
++        break;
++      }
++    }
++  }
++  return last;
++}
++
+ std::pair<uint32_t, uint32_t> SharedMemory::MemoryInvalidationCallback(
+-    uint32_t physical_address_start, uint32_t length,
+-    [[maybe_unused]] bool exact_range) {
++    uint32_t physical_address_start, uint32_t length, bool exact_range) {
+   if (length == 0 || physical_address_start >= kBufferSize) {
+     return std::make_pair(uint32_t(0), UINT32_MAX);
+   }
+@@ -750,11 +781,15 @@ std::pair<uint32_t, uint32_t> SharedMemory::MemoryInvalidationCallback(
+ 
+   uint32_t page_first = physical_address_start >> page_size_log2_;
+   uint32_t page_last = physical_address_last >> page_size_log2_;
+-  uint32_t block_first = page_first >> 6;
+-  uint32_t block_last = page_last >> 6;
+ 
+   auto global_lock = global_critical_region_.Acquire();
+ 
++  if (!exact_range) {
++    page_last = GetStreamedPageLast(page_last);
++  }
++  uint32_t block_first = page_first >> 6;
++  uint32_t block_last = page_last >> 6;
++
+   uint32_t dirty_blocks_mask = 0;
+   for (uint32_t i = block_first; i <= block_last; ++i) {
+     uint64_t invalidate_bits = UINT64_MAX;
+diff --git a/src/xenia/gpu/shared_memory.h b/src/xenia/gpu/shared_memory.h
+index 7549784fbe..97d00d1d27 100644
+--- a/src/xenia/gpu/shared_memory.h
++++ b/src/xenia/gpu/shared_memory.h
+@@ -267,6 +267,11 @@ class SharedMemory {
+ 
+   unsigned num_system_page_flags_ = 0;
+ 
++  // The last page to stop watching when the CPU writes to page_last. A title
++  // that streams data goes on to the pages after it, and uploading some more is
++  // much cheaper than catching a write to each. Call this in the global critical
++  // region.
++  uint32_t GetStreamedPageLast(uint32_t page_last) const;
+   static std::pair<uint32_t, uint32_t> MemoryInvalidationCallbackThunk(
+       void* context_ptr, uint32_t physical_address_start, uint32_t length,
+       bool exact_range);

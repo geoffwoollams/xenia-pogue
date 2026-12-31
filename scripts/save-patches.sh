@@ -36,6 +36,7 @@ save 18-content-where-it-is.patch src/xenia/kernel/xam/content_manager.cc src/xe
 save 19-lock-owner.patch src/xenia/base/mutex.cc
 save 20-large-pages.patch src/xenia/memory.cc
 save 21-memory-for-the-gpu.patch src/xenia/memory.h src/xenia/base/memory_posix.cc src/xenia/gpu/vulkan/vulkan_shared_memory.cc src/xenia/gpu/vulkan/vulkan_shared_memory.h
+save 22-streamed-memory.patch src/xenia/gpu/shared_memory.cc src/xenia/gpu/shared_memory.h
 # nothing left out. (xenia-edge's own build changes this file of SDL's each time it is configured)
 left=$(comm -23 <(changes --name-only -- . ':!third_party/SDL3/cmake/sdlcommands.cmake' | sort) <(sed -n 's|^diff --git a/.* b/||p' patches/*.patch | sort))
 [ -z "$left" ] || { echo "in no patch: $left" >&2; exit 1; }
