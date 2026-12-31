@@ -935,6 +935,56 @@ index 43415fce2b..a6b5797398 100644
    // Set when LogFaultInfo() has already logged - prevents repeat logging from
    // multiple device-loss observers.
    std::atomic_flag fault_info_logged_ = ATOMIC_FLAG_INIT;
+diff --git a/src/xenia/ui/vulkan/vulkan_gpu_completion_timeline.cc b/src/xenia/ui/vulkan/vulkan_gpu_completion_timeline.cc
+index bac1f7e079..e05a1c8fd5 100644
+--- a/src/xenia/ui/vulkan/vulkan_gpu_completion_timeline.cc
++++ b/src/xenia/ui/vulkan/vulkan_gpu_completion_timeline.cc
+@@ -178,10 +178,12 @@ bool VulkanGPUCompletionTimeline::AwaitSubmissionFence(
+     submission_end_iterator = std::next(submission_end_iterator);
+   }
+   if (submission_end_iterator != pending_submission_fences_.cbegin()) {
++    const auto wait_start = std::chrono::steady_clock::now();
+     const VkResult fence_wait_result =
+         vulkan_device_->functions().vkWaitForFences(
+             vulkan_device_->device(), 1,
+             &std::prev(submission_end_iterator)->second, VK_TRUE, timeout_ns);
++    time_awaited_ += std::chrono::steady_clock::now() - wait_start;
+     if (fence_wait_result == VK_TIMEOUT && timeout_ns != UINT64_MAX) {
+       return true;
+     }
+diff --git a/src/xenia/ui/vulkan/vulkan_gpu_completion_timeline.h b/src/xenia/ui/vulkan/vulkan_gpu_completion_timeline.h
+index 4355e86cef..44d7b6d679 100644
+--- a/src/xenia/ui/vulkan/vulkan_gpu_completion_timeline.h
++++ b/src/xenia/ui/vulkan/vulkan_gpu_completion_timeline.h
+@@ -10,6 +10,7 @@
+ #ifndef XENIA_UI_VULKAN_VULKAN_GPU_COMPLETION_TIMELINE_H_
+ #define XENIA_UI_VULKAN_VULKAN_GPU_COMPLETION_TIMELINE_H_
+ 
++#include <chrono>
+ #include <deque>
+ #include <optional>
+ #include <utility>
+@@ -135,6 +136,11 @@ class VulkanGPUCompletionTimeline : public GPUCompletionTimeline {
+   bool AwaitSubmissionWithTimeout(uint64_t awaited_submission,
+                                   uint64_t timeout_ns);
+ 
++  // How long submissions have been waited for, in total.
++  std::chrono::steady_clock::duration time_awaited() const {
++    return time_awaited_;
++  }
++
+  protected:
+   void AwaitSubmissionImpl(uint64_t awaited_submission) override;
+ 
+@@ -150,6 +156,8 @@ class VulkanGPUCompletionTimeline : public GPUCompletionTimeline {
+   // <Submission index, fence>, in submission index order.
+   std::deque<std::pair<uint64_t, VkFence>> pending_submission_fences_;
+ 
++  std::chrono::steady_clock::duration time_awaited_{};
++
+ #ifndef NDEBUG
+   size_t fences_acquired_ = 0;
+ #endif
 diff --git a/src/xenia/ui/vulkan/vulkan_instance.cc b/src/xenia/ui/vulkan/vulkan_instance.cc
 index f62272e925..aaae3d5806 100644
 --- a/src/xenia/ui/vulkan/vulkan_instance.cc

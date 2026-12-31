@@ -1,5 +1,5 @@
 diff --git a/src/xenia/gpu/vulkan/vulkan_command_processor.cc b/src/xenia/gpu/vulkan/vulkan_command_processor.cc
-index e9e8b0d404..2f53157e97 100644
+index e9e8b0d404..1865152b55 100644
 --- a/src/xenia/gpu/vulkan/vulkan_command_processor.cc
 +++ b/src/xenia/gpu/vulkan/vulkan_command_processor.cc
 @@ -15,6 +15,7 @@
@@ -72,3 +72,39 @@ index e9e8b0d404..2f53157e97 100644
    EndZPDFrame();
  
    // Before the presenter check, so the paths that return early end the frame
+@@ -2826,14 +2861,12 @@ void VulkanCommandProcessor::OnPrimaryBufferEnd() {
+ }
+ 
+ void VulkanCommandProcessor::EndSubmissionIfGpuStarved() {
+-  // Bounds the submissions in a frame.
+-  constexpr uint32_t kMinDraws = 128;
+   constexpr uint32_t kDrawsPerCheck = 16;
+   // One earlier submission may still be queued, so the GPU has work while this
+   // one is replayed.
+   constexpr uint64_t kMaxQueuedSubmissions = 1;
+   const uint32_t draw_count = submission_in_progress_.draw_count;
+-  if (draw_count < kMinDraws || draw_count % kDrawsPerCheck) {
++  if (draw_count < starved_submission_min_draws_ || draw_count % kDrawsPerCheck) {
+     return;
+   }
+   if (GetCompletedSubmission() + kMaxQueuedSubmissions + 1 <
+@@ -6238,6 +6271,19 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+   bool is_closing_frame = is_swap && frame_open_;
+ 
+   if (is_closing_frame) {
++    // Submitting early makes the waits for the GPU shorter. Where there are
++    // hardly any, frame after frame, it only takes time from the draws.
++    const auto now = std::chrono::steady_clock::now();
++    const auto awaited = completion_timeline_.time_awaited();
++    if ((awaited - frame_start_time_awaited_) * 32 > now - frame_start_time_) {
++      frames_without_waits_ = 0;
++    } else {
++      ++frames_without_waits_;
++    }
++    starved_submission_min_draws_ = frames_without_waits_ >= 8 ? 768 : 128;
++    frame_start_time_ = now;
++    frame_start_time_awaited_ = awaited;
++
+     primitive_processor_->EndFrame();
+   }
+ 
