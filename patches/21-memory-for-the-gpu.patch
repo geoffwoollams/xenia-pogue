@@ -1,0 +1,308 @@
+diff --git a/src/xenia/base/memory_posix.cc b/src/xenia/base/memory_posix.cc
+index b2af11f616..08fc62330c 100644
+--- a/src/xenia/base/memory_posix.cc
++++ b/src/xenia/base/memory_posix.cc
+@@ -523,11 +523,13 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path,
+   if (!cvars::use_shm_open) {
+     const bool needs_exec = access == PageAccess::kExecuteReadOnly ||
+                             access == PageAccess::kExecuteReadWrite;
+-    int memfd =
+-        memfd_create(path.c_str(), MFD_CLOEXEC | (needs_exec ? MFD_EXEC : 0u));
++    // Sealing lets the memory be handed to the GPU as a dma-buf.
++    int memfd = memfd_create(
++        path.c_str(),
++        MFD_CLOEXEC | MFD_ALLOW_SEALING | (needs_exec ? MFD_EXEC : 0u));
+     if (memfd < 0 && needs_exec && errno == EINVAL) {
+       // Pre-6.3 kernels reject the unknown flag but map exec anyway.
+-      memfd = memfd_create(path.c_str(), MFD_CLOEXEC);
++      memfd = memfd_create(path.c_str(), MFD_CLOEXEC | MFD_ALLOW_SEALING);
+     }
+     if (memfd >= 0) {
+       if (ftruncate(memfd, length) < 0) {
+diff --git a/src/xenia/gpu/vulkan/vulkan_shared_memory.cc b/src/xenia/gpu/vulkan/vulkan_shared_memory.cc
+index c57e4f8f68..ea89cc1d7e 100644
+--- a/src/xenia/gpu/vulkan/vulkan_shared_memory.cc
++++ b/src/xenia/gpu/vulkan/vulkan_shared_memory.cc
+@@ -11,6 +11,17 @@
+ 
+ #include <cstring>
+ 
++#include "xenia/base/platform.h"
++
++#if XE_PLATFORM_LINUX
++#include <fcntl.h>
++#include <linux/udmabuf.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++
++#include <cerrno>
++#endif
++
+ #include "xenia/base/assert.h"
+ #include "xenia/base/cvar.h"
+ #include "xenia/base/logging.h"
+@@ -382,6 +393,182 @@ bool VulkanSharedMemory::TryInitializeZeroCopy() {
+   return true;
+ }
+ 
++#if XE_PLATFORM_LINUX
++bool VulkanSharedMemory::CreateDmaBufGuestRamBuffer() {
++  const ui::vulkan::VulkanDevice* const vulkan_device =
++      command_processor_.GetVulkanDevice();
++  const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
++  const VkDevice device = vulkan_device->device();
++
++  const PFN_vkGetMemoryFdPropertiesKHR get_memory_fd_properties =
++      vulkan_device->vkGetMemoryFdPropertiesKHR();
++  if (!vulkan_device->extensions().ext_EXT_external_memory_dma_buf ||
++      !get_memory_fd_properties ||
++      !vulkan_device->properties().sparseBinding) {
++    XELOGI("Shared memory dma-buf import: not supported by the device");
++    return false;
++  }
++
++  const ui::vulkan::VulkanInstance* const vulkan_instance =
++      vulkan_device->vulkan_instance();
++  const auto get_external_buffer_properties =
++      PFN_vkGetPhysicalDeviceExternalBufferProperties(
++          vulkan_instance->functions().vkGetInstanceProcAddr(
++              vulkan_instance->instance(),
++              "vkGetPhysicalDeviceExternalBufferProperties"));
++  if (!get_external_buffer_properties) {
++    return false;
++  }
++  VkPhysicalDeviceExternalBufferInfo external_buffer_info = {
++      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO};
++  external_buffer_info.flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT;
++  external_buffer_info.usage =
++      VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
++      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
++  external_buffer_info.handleType =
++      VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
++  VkExternalBufferProperties external_buffer_properties = {
++      VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
++  get_external_buffer_properties(vulkan_device->physical_device(),
++                                 &external_buffer_info,
++                                 &external_buffer_properties);
++  if (!(external_buffer_properties.externalMemoryProperties
++            .externalMemoryFeatures &
++        VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)) {
++    XELOGI("Shared memory dma-buf import: not supported for such a buffer");
++    return false;
++  }
++
++  const int guest_ram_fd = memory().mapping_handle();
++  // The kernel only makes a dma-buf of memory that can't shrink.
++  if (fcntl(guest_ram_fd, F_ADD_SEALS, F_SEAL_SHRINK) < 0) {
++    XELOGI("Shared memory dma-buf import: can't seal guest RAM ({})", errno);
++    return false;
++  }
++  const int udmabuf = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
++  if (udmabuf < 0) {
++    XELOGI("Shared memory dma-buf import: can't open /dev/udmabuf ({})", errno);
++    return false;
++  }
++
++  const uint32_t transfer_family = vulkan_device->queue_family_transfer();
++  const uint32_t concurrent_queue_families[2] = {
++      vulkan_device->queue_family_graphics_compute(), transfer_family};
++  VkExternalMemoryBufferCreateInfo external_memory_buffer_create_info;
++  external_memory_buffer_create_info.sType =
++      VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
++  external_memory_buffer_create_info.pNext = nullptr;
++  external_memory_buffer_create_info.handleTypes =
++      VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
++  VkBufferCreateInfo buffer_create_info = {
++      VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
++  buffer_create_info.pNext = &external_memory_buffer_create_info;
++  buffer_create_info.flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT;
++  buffer_create_info.size = kBufferSize;
++  buffer_create_info.usage = external_buffer_info.usage;
++  buffer_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
++  if (transfer_family != UINT32_MAX) {
++    buffer_create_info.sharingMode = VK_SHARING_MODE_CONCURRENT;
++    buffer_create_info.queueFamilyIndexCount = 2;
++    buffer_create_info.pQueueFamilyIndices = concurrent_queue_families;
++  }
++  if (dfn.vkCreateBuffer(device, &buffer_create_info, nullptr,
++                         &host_buffer_) != VK_SUCCESS) {
++    XELOGE("Shared memory dma-buf import: failed to create the buffer");
++    host_buffer_ = VK_NULL_HANDLE;
++    close(udmabuf);
++    return false;
++  }
++  VkMemoryRequirements buffer_memory_requirements;
++  dfn.vkGetBufferMemoryRequirements(device, host_buffer_,
++                                    &buffer_memory_requirements);
++
++  std::vector<VkSparseMemoryBind> binds;
++  // The largest pieces the kernel allows, 64 MB unless set otherwise.
++  uint32_t piece_size = kBufferSize;
++  uint32_t offset = 0;
++  while (offset < kBufferSize) {
++    udmabuf_create create = {};
++    create.memfd = uint32_t(guest_ram_fd);
++    create.flags = UDMABUF_FLAGS_CLOEXEC;
++    create.offset = memory().PhysicalFileOffset(offset);
++    create.size = piece_size;
++    const int dma_buf = ioctl(udmabuf, UDMABUF_CREATE, &create);
++    if (dma_buf < 0) {
++      if (errno == EINVAL && !offset && piece_size > (UINT32_C(1) << 20)) {
++        piece_size >>= 1;
++        continue;
++      }
++      XELOGE("Shared memory dma-buf import: UDMABUF_CREATE failed ({})", errno);
++      break;
++    }
++
++    VkMemoryFdPropertiesKHR fd_properties = {
++        VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
++    uint32_t memory_type;
++    if (get_memory_fd_properties(device,
++                                 VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++                                 dma_buf, &fd_properties) != VK_SUCCESS ||
++        !xe::bit_scan_forward(buffer_memory_requirements.memoryTypeBits &
++                                  fd_properties.memoryTypeBits &
++                                  vulkan_device->memory_types().host_visible &
++                                  vulkan_device->memory_types().host_coherent,
++                              &memory_type)) {
++      XELOGE("Shared memory dma-buf import: no memory type accepts guest RAM");
++      close(dma_buf);
++      break;
++    }
++
++    VkImportMemoryFdInfoKHR import_info;
++    import_info.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR;
++    import_info.pNext = nullptr;
++    import_info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
++    import_info.fd = dma_buf;
++    VkMemoryAllocateInfo memory_allocate_info;
++    memory_allocate_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
++    memory_allocate_info.pNext = &import_info;
++    memory_allocate_info.allocationSize = piece_size;
++    memory_allocate_info.memoryTypeIndex = memory_type;
++    VkDeviceMemory piece_memory;
++    if (dfn.vkAllocateMemory(device, &memory_allocate_info, nullptr,
++                             &piece_memory) != VK_SUCCESS) {
++      XELOGE("Shared memory dma-buf import: failed to import guest RAM");
++      // Only a successful import takes the file descriptor.
++      close(dma_buf);
++      break;
++    }
++    host_buffer_memory_.push_back(piece_memory);
++
++    VkSparseMemoryBind& bind = binds.emplace_back();
++    bind.resourceOffset = offset;
++    bind.size = piece_size;
++    bind.memory = piece_memory;
++    bind.memoryOffset = 0;
++    bind.flags = 0;
++    offset += piece_size;
++  }
++  close(udmabuf);
++
++  if (offset < kBufferSize) {
++    for (VkDeviceMemory piece_memory : host_buffer_memory_) {
++      dfn.vkFreeMemory(device, piece_memory, nullptr);
++    }
++    host_buffer_memory_.clear();
++    ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyBuffer, device,
++                                           host_buffer_);
++    return false;
++  }
++
++  command_processor_.SparseBindBuffer(
++      host_buffer_, uint32_t(binds.size()), binds.data(),
++      VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT |
++          guest_shader_pipeline_stages_);
++  XELOGI("Shared memory dma-buf import: {} pieces of {} MB", binds.size(),
++         piece_size >> 20);
++  return true;
++}
++#endif
++
+ void VulkanSharedMemory::TryInitializeHostBuffer() {
+   if (!cvars::enable_host_buffer) {
+     return;
+@@ -389,14 +576,24 @@ void VulkanSharedMemory::TryInitializeHostBuffer() {
+   // A second, host-imported (guest RAM) buffer written by memexport-touching
+   // draws and resolve readback while the main buffer stays fast device-local.
+   // Non-sparse, so it can accept host memory where the sparse buffer can't.
+-  if (!CreateImportedGuestRamBuffer(host_buffer_, host_buffer_memory_)) {
++  VkDeviceMemory host_buffer_memory = VK_NULL_HANDLE;
++  bool imported =
++      CreateImportedGuestRamBuffer(host_buffer_, host_buffer_memory);
++  if (imported) {
++    host_buffer_memory_.push_back(host_buffer_memory);
++  }
++#if XE_PLATFORM_LINUX
++  if (!imported) {
++    imported = CreateDmaBufGuestRamBuffer();
++  }
++#endif
++  if (!imported) {
+     // Without it memexport and resolve output stays device-local, so both fall
+     // back to reading back through a staging buffer.
+     XELOGW(
+         "Shared memory: guest RAM import failed - memexport and resolve "
+         "readback fall back to staging copies");
+     host_buffer_ = VK_NULL_HANDLE;
+-    host_buffer_memory_ = VK_NULL_HANDLE;
+     return;
+   }
+   XELOGI("Shared memory: guest RAM host buffer ready");
+@@ -420,8 +617,10 @@ void VulkanSharedMemory::Shutdown(bool from_destructor) {
+   zero_copy_ = false;
+   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyBuffer, device,
+                                          host_buffer_);
+-  ui::vulkan::util::DestroyAndNullHandle(dfn.vkFreeMemory, device,
+-                                         host_buffer_memory_);
++  for (VkDeviceMemory memory : host_buffer_memory_) {
++    dfn.vkFreeMemory(device, memory, nullptr);
++  }
++  host_buffer_memory_.clear();
+   // No import left to pin the alias.
+   memory().SetPhysicalAliasSkipHostProtect(false);
+ 
+diff --git a/src/xenia/gpu/vulkan/vulkan_shared_memory.h b/src/xenia/gpu/vulkan/vulkan_shared_memory.h
+index 27b1940001..e9a7a50180 100644
+--- a/src/xenia/gpu/vulkan/vulkan_shared_memory.h
++++ b/src/xenia/gpu/vulkan/vulkan_shared_memory.h
+@@ -90,6 +90,12 @@ class VulkanSharedMemory : public SharedMemory {
+   // on success; false (nothing to clean up) otherwise.
+   bool CreateImportedGuestRamBuffer(VkBuffer& out_buffer,
+                                     VkDeviceMemory& out_memory);
++#if XE_PLATFORM_LINUX
++  // The same for host_buffer_ through dma-bufs of guest RAM (/dev/udmabuf), for
++  // drivers that refuse the host pointer of shared memory. The kernel limits
++  // the size of each, so the buffer is sparse and takes several.
++  bool CreateDmaBufGuestRamBuffer();
++#endif
+   // Attempts to alias guest RAM as the whole buffer (full zero-copy). Returns
+   // true on success (buffer_/buffer_memory_ populated, zero_copy_ set); false
+   // to fall back to the normal device-local path.
+@@ -109,7 +115,8 @@ class VulkanSharedMemory : public SharedMemory {
+   // Second buffer aliasing guest RAM, bound for memexport-touching draws and
+   // written by resolve readback.
+   VkBuffer host_buffer_ = VK_NULL_HANDLE;
+-  VkDeviceMemory host_buffer_memory_ = VK_NULL_HANDLE;
++  // Single for an imported host pointer, one for each dma-buf otherwise.
++  std::vector<VkDeviceMemory> host_buffer_memory_;
+ 
+   Usage last_usage_;
+   std::pair<uint32_t, uint32_t> last_written_range_;
+diff --git a/src/xenia/memory.h b/src/xenia/memory.h
+index 6c75d6107d..032faf2e75 100644
+--- a/src/xenia/memory.h
++++ b/src/xenia/memory.h
+@@ -581,6 +581,10 @@ class Memory {
+   inline xe::memory::FileMappingHandle mapping_handle() const {
+     return mapping_;
+   }
++  // Where a physical address is in the mapping.
++  static constexpr uint64_t PhysicalFileOffset(uint32_t physical_address) {
++    return 0x100000000ull + physical_address;
++  }
+ 
+   // Translates a guest physical address to a host address that can be accessed
+   // as a normal pointer.

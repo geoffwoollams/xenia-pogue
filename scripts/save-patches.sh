@@ -19,7 +19,7 @@ save 01-build.patch CMakeLists.txt third_party/CMakeLists.txt src/xenia/CMakeLis
 save 02-input.patch 'src/xenia/hid/*.cc' 'src/xenia/hid/*.h'
 save 07-pause.patch src/xenia/kernel/xthread.cc src/xenia/kernel/xthread.h src/xenia/kernel/guest_scheduler.cc src/xenia/kernel/guest_scheduler.h src/xenia/kernel/kernel_state.cc src/xenia/kernel/xnotifylistener.cc src/xenia/kernel/xnotifylistener.h src/xenia/gpu/command_processor.cc src/xenia/gpu/pm4_command_processor_implement.h src/xenia/base/clock.cc src/xenia/base/clock.h src/xenia/gpu/graphics_system.cc src/xenia/apu/sdl src/xenia/apu/audio_system.cc
 save 08-title-bar.patch src/xenia/ui/presenter.cc src/xenia/ui/presenter.h
-save 03-quiet.patch src/xenia/base ':!src/xenia/base/mutex.cc' ':!src/xenia/base/clock.*' ':!src/xenia/base/mapped_memory.h' src/xenia/cpu ':!src/xenia/cpu/lzx.cc' ':!src/xenia/cpu/xex_module.*' src/xenia/helper src/xenia/gpu/vulkan/vulkan_graphics_system.cc src/xenia/ui/vulkan src/xenia/kernel/xboxkrnl src/xenia/emulator.cc src/xenia/emulator.h
+save 03-quiet.patch src/xenia/base ':!src/xenia/base/mutex.cc' ':!src/xenia/base/memory_posix.cc' ':!src/xenia/base/clock.*' ':!src/xenia/base/mapped_memory.h' src/xenia/cpu ':!src/xenia/cpu/lzx.cc' ':!src/xenia/cpu/xex_module.*' src/xenia/helper src/xenia/gpu/vulkan/vulkan_graphics_system.cc src/xenia/ui/vulkan src/xenia/kernel/xboxkrnl src/xenia/emulator.cc src/xenia/emulator.h
 save 06-resolution.patch src/xenia/gpu/vulkan/vulkan_command_processor.cc
 save 04-chosen-patches.patch 'src/xenia/patcher/*.cc'
 save 05-no-internet.patch 'src/xenia/kernel/xam/*.cc' ':!src/xenia/kernel/xam/content_manager.cc' ':!src/xenia/kernel/xam/user_tracker.cc' ':!src/xenia/kernel/xam/xam_state.cc' ':!src/xenia/kernel/xam/achievement_backends' ':!src/xenia/kernel/xam/xdbf' ':!src/xenia/kernel/xam/user_profile.cc' ':!src/xenia/kernel/xam/ui' ':!src/xenia/kernel/xam/achievement_manager.cc' src/xenia/kernel/xsocket.cc
@@ -35,6 +35,7 @@ save 17-languages.patch src/xenia/ui/imgui_dialog.cc src/xenia/ui/imgui_drawer.c
 save 18-content-where-it-is.patch src/xenia/kernel/xam/content_manager.cc src/xenia/kernel/xam/content_manager.h
 save 19-lock-owner.patch src/xenia/base/mutex.cc
 save 20-large-pages.patch src/xenia/memory.cc
+save 21-memory-for-the-gpu.patch src/xenia/memory.h src/xenia/base/memory_posix.cc src/xenia/gpu/vulkan/vulkan_shared_memory.cc src/xenia/gpu/vulkan/vulkan_shared_memory.h
 # nothing left out. (xenia-edge's own build changes this file of SDL's each time it is configured)
 left=$(comm -23 <(changes --name-only -- . ':!third_party/SDL3/cmake/sdlcommands.cmake' | sort) <(sed -n 's|^diff --git a/.* b/||p' patches/*.patch | sort))
 [ -z "$left" ] || { echo "in no patch: $left" >&2; exit 1; }
