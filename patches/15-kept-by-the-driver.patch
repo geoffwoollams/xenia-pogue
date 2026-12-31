@@ -48,7 +48,7 @@ index a677de1cba..1d880d5638 100644
      CheckSubmissionCompletionAndDeviceLoss(GetCurrentSubmission());
      return !submission_open_ &&
 diff --git a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
-index 5ba6795c57..ac9cd2f46d 100644
+index 5ba6795c57..5b143958fa 100644
 --- a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
 +++ b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
 @@ -14,6 +14,9 @@
@@ -77,7 +77,63 @@ index 5ba6795c57..ac9cd2f46d 100644
    if (vk_pipeline_cache_ != VK_NULL_HANDLE) {
      dfn.vkDestroyPipelineCache(device, vk_pipeline_cache_, nullptr);
      vk_pipeline_cache_ = VK_NULL_HANDLE;
-@@ -2714,6 +2726,11 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
+@@ -469,10 +481,12 @@ void VulkanPipelineCache::Shutdown() {
+   geometry_shaders_.clear();
+ 
+   // Destroy all translated shaders.
+-  for (auto it : shaders_) {
+-    delete it.second;
++  for (auto& shaders : shaders_) {
++    for (auto it : shaders) {
++      delete it.second;
++    }
++    shaders.clear();
+   }
+-  shaders_.clear();
+   texture_binding_layout_map_.clear();
+   texture_binding_layouts_.clear();
+ 
+@@ -492,8 +506,9 @@ VulkanShader* VulkanPipelineCache::LoadShader(xenos::ShaderType shader_type,
+                                               const uint32_t* host_address,
+                                               uint32_t dword_count,
+                                               uint64_t data_hash) {
+-  auto it = shaders_.find(data_hash);
+-  if (it != shaders_.end()) {
++  auto& shaders = shaders_of(shader_type);
++  auto it = shaders.find(data_hash);
++  if (it != shaders.end()) {
+     // Shader has been previously loaded.
+     return it->second;
+   }
+@@ -503,7 +518,7 @@ VulkanShader* VulkanPipelineCache::LoadShader(xenos::ShaderType shader_type,
+   VulkanShader* shader =
+       new VulkanShader(command_processor_.GetVulkanDevice(), shader_type,
+                        data_hash, host_address, dword_count);
+-  shaders_.emplace(data_hash, shader);
++  shaders.emplace(data_hash, shader);
+   return shader;
+ }
+ 
+@@ -1226,11 +1241,15 @@ void VulkanPipelineCache::TranslateShadersForStorage(
+   std::vector<std::pair<VulkanShader*, uint64_t>> translations_to_do;
+   translations_to_do.reserve(translations_needed.size());
+   for (const auto& needed : translations_needed) {
+-    auto shader_it = shaders_.find(needed.first);
+-    if (shader_it == shaders_.end()) {
++    auto vertex_it = shaders_[0].find(needed.first);
++    auto pixel_it = shaders_[1].find(needed.first);
++    // Which of two with the same ucode the modification is for isn't known:
++    // those are translated when they are drawn with.
++    if ((vertex_it == shaders_[0].end()) == (pixel_it == shaders_[1].end())) {
+       continue;
+     }
+-    VulkanShader* shader = shader_it->second;
++    VulkanShader* shader = vertex_it == shaders_[0].end() ? pixel_it->second
++                                                         : vertex_it->second;
+     // Translation needs the ucode analyzed, which the storage load did only for
+     // the shaders it read this time.
+     if (!shader->is_ucode_analyzed()) {
+@@ -2714,6 +2733,11 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
    VkPipeline pipeline;
    VkResult result = dfn.vkCreateGraphicsPipelines(
        device, vk_pipeline_cache_, 1, &pipeline_create_info, nullptr, &pipeline);
@@ -89,7 +145,7 @@ index 5ba6795c57..ac9cd2f46d 100644
    if (result == VK_SUCCESS && profile) {
      // Driver SPIR-V->ISA compile + link time.
      XELOGI(
-@@ -2875,6 +2892,52 @@ void VulkanPipelineCache::ProcessDeferredDestructions() {
+@@ -2875,6 +2899,52 @@ void VulkanPipelineCache::ProcessDeferredDestructions() {
    }
  }
  
@@ -142,7 +198,7 @@ index 5ba6795c57..ac9cd2f46d 100644
  void VulkanPipelineCache::InitializeShaderStorage(
      const std::filesystem::path& cache_root, uint32_t title_id, bool blocking,
      std::function<void()> completion_callback) {
-@@ -2918,9 +2981,11 @@ void VulkanPipelineCache::InitializeShaderStorage(
+@@ -2918,9 +2988,11 @@ void VulkanPipelineCache::InitializeShaderStorage(
      std::error_code ec;
      std::filesystem::create_directories(shader_storage_local_root, ec);
    }
@@ -154,7 +210,7 @@ index 5ba6795c57..ac9cd2f46d 100644
  
    const ui::vulkan::VulkanDevice* const vulkan_device =
        command_processor_.GetVulkanDevice();
-@@ -2928,20 +2993,18 @@ void VulkanPipelineCache::InitializeShaderStorage(
+@@ -2928,20 +3000,18 @@ void VulkanPipelineCache::InitializeShaderStorage(
    const VkDevice device = vulkan_device->device();
  
    // Try to load existing VkPipelineCache data.
@@ -185,7 +241,7 @@ index 5ba6795c57..ac9cd2f46d 100644
    }
  
    // Recreate the VkPipelineCache with the loaded data.
-@@ -2966,6 +3029,10 @@ void VulkanPipelineCache::InitializeShaderStorage(
+@@ -2966,6 +3036,10 @@ void VulkanPipelineCache::InitializeShaderStorage(
      dfn.vkCreatePipelineCache(device, &pipeline_cache_create_info, nullptr,
                                &vk_pipeline_cache_);
    }
@@ -196,7 +252,33 @@ index 5ba6795c57..ac9cd2f46d 100644
  
    // Draws may be waiting for the pipelines, but not for the copies.
    std::stable_partition(
-@@ -3141,32 +3208,80 @@ const char* VulkanPipelineCache::QueueStoredPipeline(
+@@ -3027,9 +3101,10 @@ const char* VulkanPipelineCache::QueueStoredPipeline(
+   }
+ 
+   // Look up vertex shader.
++  auto& vertex_shaders = shaders_of(xenos::ShaderType::kVertex);
+   auto vertex_shader_it =
+-      shaders_.find(pipeline_description.vertex_shader_hash);
+-  if (vertex_shader_it == shaders_.end()) {
++      vertex_shaders.find(pipeline_description.vertex_shader_hash);
++  if (vertex_shader_it == vertex_shaders.end()) {
+     return "VS not found";
+   }
+   VulkanShader* vertex_shader = vertex_shader_it->second;
+@@ -3046,9 +3121,10 @@ const char* VulkanPipelineCache::QueueStoredPipeline(
+   VulkanShader* pixel_shader = nullptr;
+   VulkanShader::VulkanTranslation* pixel_translation = nullptr;
+   if (pipeline_description.pixel_shader_hash) {
++    auto& pixel_shaders = shaders_of(xenos::ShaderType::kPixel);
+     auto pixel_shader_it =
+-        shaders_.find(pipeline_description.pixel_shader_hash);
+-    if (pixel_shader_it == shaders_.end()) {
++        pixel_shaders.find(pipeline_description.pixel_shader_hash);
++    if (pixel_shader_it == pixel_shaders.end()) {
+       return "PS not found";
+     }
+     pixel_shader = pixel_shader_it->second;
+@@ -3141,32 +3217,80 @@ const char* VulkanPipelineCache::QueueStoredPipeline(
    return nullptr;
  }
  
@@ -301,7 +383,7 @@ index 5ba6795c57..ac9cd2f46d 100644
    // Shut down the storage writer (closes files, stops write thread).
    storage_writer_.ShutdownShaderStorage();
 diff --git a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h
-index f11ea8e1f0..58fc70d850 100644
+index f11ea8e1f0..7833c27145 100644
 --- a/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h
 +++ b/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h
 @@ -18,10 +18,12 @@
@@ -327,7 +409,23 @@ index f11ea8e1f0..58fc70d850 100644
  
    void EndSubmission();
    size_t pipeline_count() const { return pipelines_.size(); }
-@@ -727,8 +732,21 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
+@@ -625,10 +630,13 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
+                           xe::hash::IdentityHasher<uint64_t>>
+       texture_binding_layout_map_;
+ 
+-  // Ucode hash -> shader.
++  // Ucode hash -> shader, for each type: a game may load the same ucode as both.
+   std::unordered_map<uint64_t, VulkanShader*,
+                      xe::hash::IdentityHasher<uint64_t>>
+-      shaders_;
++      shaders_[2];
++  auto& shaders_of(xenos::ShaderType type) {
++    return shaders_[type == xenos::ShaderType::kPixel ? 1 : 0];
++  }
+ 
+   // Geometry shaders for Xenos primitive types not supported by Vulkan.
+   // Stores VK_NULL_HANDLE if failed to create.
+@@ -727,8 +735,21 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
    // index).
    ShaderStorageWriter<PipelineStoredDescription> storage_writer_;
  
