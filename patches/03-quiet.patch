@@ -431,6 +431,224 @@ index 259153a7b8..dd04139a02 100644
    }
  
    GuestFunction* LookupFunction(uint64_t host_pc) override {
+diff --git a/src/xenia/cpu/backend/x64/x64_backend.cc b/src/xenia/cpu/backend/x64/x64_backend.cc
+index 63e978cd01..33f041e73a 100644
+--- a/src/xenia/cpu/backend/x64/x64_backend.cc
++++ b/src/xenia/cpu/backend/x64/x64_backend.cc
+@@ -10,6 +10,7 @@
+ #include "xenia/cpu/backend/x64/x64_backend.h"
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cstddef>
+ #include <utility>
+ 
+@@ -62,8 +63,9 @@ class X64HelperEmitter : public X64Emitter {
+   X64HelperEmitter(X64Backend* backend, XbyakAllocator* allocator);
+   ~X64HelperEmitter() override;
+   HostToGuestThunk EmitHostToGuestThunk();
+-  GuestToHostThunk EmitGuestToHostThunk();
+-  ResolveFunctionThunk EmitResolveFunctionThunk();
++  // With |straighten|, for calls that arrive with the stack 8 bytes off.
++  GuestToHostThunk EmitGuestToHostThunk(bool straighten = false);
++  ResolveFunctionThunk EmitResolveFunctionThunk(bool straighten = false);
+   void* EmitGuestAndHostSynchronizeStackHelper();
+   void* EmitReturnToHostHelper();
+ 
+@@ -294,6 +296,11 @@ bool X64Backend::Initialize(Processor* processor) {
+   resolve_function_thunk_ = thunk_emitter.EmitResolveFunctionThunk();
+   host_to_guest_thunk_ = thunk_emitter.EmitHostToGuestThunk();
+   guest_to_host_thunk_ = thunk_emitter.EmitGuestToHostThunk();
++#if !XE_PLATFORM_WIN32
++  straightening_resolve_function_thunk_ =
++      thunk_emitter.EmitResolveFunctionThunk(true);
++  straightening_guest_to_host_thunk_ = thunk_emitter.EmitGuestToHostThunk(true);
++#endif
+ 
+   if (cvars::enable_host_guest_stack_synchronization) {
+     synchronize_guest_and_host_stack_helper_ =
+@@ -573,7 +580,42 @@ HostToGuestThunk X64HelperEmitter::EmitHostToGuestThunk() {
+   return (HostToGuestThunk)fn;
+ }
+ 
+-GuestToHostThunk X64HelperEmitter::EmitGuestToHostThunk() {
++#if !XE_PLATFORM_WIN32
++// Says once per run where a call left guest code with the stack 8 bytes off,
++// and the frames that led there.
++static void NoteCrookedStack(ppc::PPCContext* context, uint64_t target,
++                             const uint64_t* call_stack) {
++  static std::atomic<bool> noted{false};
++  if (noted.exchange(true)) {
++    return;
++  }
++  const uint32_t tid = context->thread_state
++                           ? context->thread_state->thread_id()
++                           : 0;
++  XELOGW(
++      "The stack was 8 bytes off at a call from guest code to {:X}, "
++      "straightened: tid={:08X} lr={:08X} ctr={:08X} r1={:08X} returns to {:X} "
++      "sp={:X}",
++      target, tid, uint32_t(context->lr), uint32_t(context->ctr),
++      uint32_t(context->r[1]), *call_stack,
++      reinterpret_cast<uint64_t>(call_stack));
++  auto backend = static_cast<X64Backend*>(context->processor->backend());
++  const X64BackendContext* backend_context =
++      backend->BackendContextForGuestContext(context);
++  if (!cvars::enable_host_guest_stack_synchronization ||
++      !backend_context->stackpoints) {
++    return;
++  }
++  const uint32_t depth = backend_context->current_stackpoint_depth;
++  for (uint32_t i = depth > 16 ? depth - 16 : 0; i < depth; ++i) {
++    const X64BackendStackpoint& frame = backend_context->stackpoints[i];
++    XELOGW("  frame {}: sp={:X} r1={:08X} lr={:08X}", i, frame.host_stack_,
++           frame.guest_stack_, frame.guest_return_address_);
++  }
++}
++#endif  // !XE_PLATFORM_WIN32
++
++GuestToHostThunk X64HelperEmitter::EmitGuestToHostThunk(bool straighten) {
+   // Host C code runs with the default MXCSR (round to nearest, no FTZ or DAZ),
+   // not the guest's scalar or VMX mode. No GPR is touched, so args survive.
+   auto enter_host_mxcsr = [this]() {
+@@ -649,12 +691,21 @@ GuestToHostThunk X64HelperEmitter::EmitGuestToHostThunk() {
+     size_t tail;
+   } code_offsets = {};
+ 
+-  constexpr size_t stack_size = StackLayout::THUNK_STACK_SIZE;
++  const size_t stack_size =
++      StackLayout::THUNK_STACK_SIZE + (straighten ? 8 : 0);
+ 
+   code_offsets.prolog = getSize();
+ 
++  // Host code may keep aligned values on the stack, and newer system libraries
++  // do, so it has to start at a multiple of 16.
++  Xbyak::Label crooked;
++  if (!straighten) {
++    test(esp, 8);
++    jz(crooked, T_NEAR);
++  }
++
+   // rsp + 0 = return address
+-  sub(rsp, stack_size);
++  sub(rsp, static_cast<uint32_t>(stack_size));
+ 
+   code_offsets.prolog_stack_alloc = getSize();
+   code_offsets.body = getSize();
+@@ -662,6 +713,14 @@ GuestToHostThunk X64HelperEmitter::EmitGuestToHostThunk() {
+   // Save off volatile registers.
+   EmitSaveVolatileRegs();
+   enter_host_mxcsr();
++  if (straighten) {
++    mov(rdi, GetContextReg());
++    mov(rsi, rcx);
++    lea(rdx, ptr[rsp + stack_size]);
++    mov(rax, reinterpret_cast<uint64_t>(&NoteCrookedStack));
++    call(rax);
++    EmitLoadVolatileRegs();
++  }
+ 
+   mov(rax, rcx);              // function
+   mov(rdi, GetContextReg());  // context
+@@ -678,8 +737,16 @@ GuestToHostThunk X64HelperEmitter::EmitGuestToHostThunk() {
+ 
+   code_offsets.epilog = getSize();
+ 
+-  add(rsp, stack_size);
++  add(rsp, static_cast<uint32_t>(stack_size));
+   ret();
++
++  if (!straighten) {
++    L(crooked);
++    mov(rax, reinterpret_cast<uint64_t>(
++                 &backend()->straightening_guest_to_host_thunk_));
++    mov(rax, ptr[rax]);
++    jmp(rax);
++  }
+ #endif
+ 
+   code_offsets.tail = getSize();
+@@ -702,7 +769,8 @@ GuestToHostThunk X64HelperEmitter::EmitGuestToHostThunk() {
+ // X64Emitter handles actually resolving functions.
+ uint64_t ResolveFunction(void* raw_context, uint64_t target_address);
+ 
+-ResolveFunctionThunk X64HelperEmitter::EmitResolveFunctionThunk() {
++ResolveFunctionThunk X64HelperEmitter::EmitResolveFunctionThunk(
++    bool straighten) {
+ #if XE_PLATFORM_WIN32
+   // edx = target PPC address
+   // rsi = context
+@@ -748,18 +816,35 @@ ResolveFunctionThunk X64HelperEmitter::EmitResolveFunctionThunk() {
+     size_t epilog;
+     size_t tail;
+   } code_offsets = {};
+-  constexpr size_t stack_size = StackLayout::THUNK_STACK_SIZE;
++  const size_t stack_size =
++      StackLayout::THUNK_STACK_SIZE + (straighten ? 8 : 0);
+ 
+   code_offsets.prolog = getSize();
+ 
++  // Host code may keep aligned values on the stack, and newer system libraries
++  // do, so it has to start at a multiple of 16.
++  Xbyak::Label crooked;
++  if (!straighten) {
++    test(esp, 8);
++    jz(crooked, T_NEAR);
++  }
++
+   // rsp + 0 = return address
+-  sub(rsp, stack_size);
++  sub(rsp, static_cast<uint32_t>(stack_size));
+ 
+   code_offsets.prolog_stack_alloc = getSize();
+   code_offsets.body = getSize();
+ 
+   // Save volatile registers
+   EmitSaveVolatileRegs();
++  if (straighten) {
++    mov(rdi, GetContextReg());
++    mov(rsi, rdx);
++    lea(rdx, ptr[rsp + stack_size]);
++    mov(rax, reinterpret_cast<uint64_t>(&NoteCrookedStack));
++    call(rax);
++    EmitLoadVolatileRegs();
++  }
+   mov(rdi, rsi);  // arg0 = context
+   mov(rsi, rdx);  // arg1 = target PPC address
+   mov(rax, reinterpret_cast<uint64_t>(&ResolveFunction));
+@@ -769,8 +854,16 @@ ResolveFunctionThunk X64HelperEmitter::EmitResolveFunctionThunk() {
+ 
+   code_offsets.epilog = getSize();
+ 
+-  add(rsp, stack_size);
++  add(rsp, static_cast<uint32_t>(stack_size));
+   jmp(rax);
++
++  if (!straighten) {
++    L(crooked);
++    mov(rax, reinterpret_cast<uint64_t>(
++                 &backend()->straightening_resolve_function_thunk_));
++    mov(rax, ptr[rax]);
++    jmp(rax);
++  }
+ #endif
+ 
+   code_offsets.tail = getSize();
+diff --git a/src/xenia/cpu/backend/x64/x64_backend.h b/src/xenia/cpu/backend/x64/x64_backend.h
+index a7faaa13d7..2360c2bc74 100644
+--- a/src/xenia/cpu/backend/x64/x64_backend.h
++++ b/src/xenia/cpu/backend/x64/x64_backend.h
+@@ -289,6 +289,10 @@ class X64Backend : public Backend {
+   void* try_acquire_reservation_helper_ = nullptr;
+   void* reserved_store_32_helper = nullptr;
+   void* reserved_store_64_helper = nullptr;
++  // Where the two thunks into host code send a call that arrives with the stack
++  // 8 bytes off.
++  ResolveFunctionThunk straightening_resolve_function_thunk_ = nullptr;
++  GuestToHostThunk straightening_guest_to_host_thunk_ = nullptr;
+   ReservedStoreThunk reserved_store_32_thunk_ = nullptr;
+   ReservedStoreThunk reserved_store_64_thunk_ = nullptr;
+   ReservedStoreFaultSite reserved_store_fault_sites_[2] = {};
 diff --git a/src/xenia/cpu/ppc/ppc_frontend.cc b/src/xenia/cpu/ppc/ppc_frontend.cc
 index ece8e79254..457b79b71a 100644
 --- a/src/xenia/cpu/ppc/ppc_frontend.cc
