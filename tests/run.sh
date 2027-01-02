@@ -151,6 +151,18 @@ done
 "$bin/xenia-pogue" settings | python3 -c 'import json, sys
 assert {s["name"] for s in json.load(sys.stdin)} == {"system_link", "internet", "lan_peers", "only_players", "player_name"}' || bad "the settings"
 timeout 60 "$bin/xenia-pogue-lock-test" || bad "the lock of a fiber that changed threads"
+# A crash of the emulator itself is in the log, and the program ends by the same signal; a fault it claims leaves nothing
+mkdir "$work/crash"
+"$bin/xenia-pogue-crash-test" "$work/crash/log" claimed; [ $? = 0 ] && [ "$(cat "$work/crash/log")" = "i> the run" ] || bad "a fault the emulator claims"
+"$bin/xenia-pogue-crash-test" "$work/crash/log" fiber && grep -qx "x> the callers at the host crash on a fiber thread:" "$work/crash/log" &&
+    grep -q '^  xenia-pogue-crash-test+0x' "$work/crash/log" || bad "the callers of a crash on a fiber"
+for each in null:139:SIGSEGV abort:134:SIGABRT fpe:136:SIGFPE; do
+    IFS=: read -r how status name <<< "$each"
+    said=$(ulimit -c 0; exec 2>&1; "$bin/xenia-pogue-crash-test" "$work/crash/log" $how; exit $?); got=$?
+    [ $got = $status ] && grep -qx "xenia-pogue: the game crashed" <<< "$said" && [ "$(grep -c '^x> crashed: ' "$work/crash/log")" = 1 ] &&
+        grep -q "^x> crashed: signal $((status - 128)) ($name) at " "$work/crash/log" && grep -q '^x> in .*+0x' "$work/crash/log" &&
+        grep -q '^  xenia-pogue-crash-test+0x' "$work/crash/log" || bad "a crash of the emulator ($how, $got)"
+done
 mkdir "$work/files"
 unshare --map-current-user --keep-caps -n bash -c 'ip link set lo up; ip route add 224.0.0.0/4 dev lo; exec "$@"' - "$bin/xenia-pogue-files-test" "$work/files" || bad "damaged files"
 unshare --map-current-user --keep-caps -n bash -c 'ip link set lo up; exec "$@"' - timeout 60 tests/web.py "$bin"; status=$?

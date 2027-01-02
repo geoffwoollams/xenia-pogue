@@ -8,6 +8,7 @@ set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/names.c PROPERTIES
 add_executable(xenia-pogue
   ${CMAKE_CURRENT_LIST_DIR}/main.cc
   ${CMAKE_CURRENT_LIST_DIR}/content.cc
+  ${CMAKE_CURRENT_LIST_DIR}/crash.cc
   ${CMAKE_CURRENT_LIST_DIR}/finder.cc
   ${CMAKE_CURRENT_LIST_DIR}/peers.c
   ${CMAKE_CURRENT_LIST_DIR}/games.cc
@@ -48,6 +49,13 @@ xe_target_defaults(xenia-pogue-names-test)
 add_executable(xenia-pogue-lock-test EXCLUDE_FROM_ALL ${CMAKE_CURRENT_LIST_DIR}/../tests/lock.cc)
 target_link_options(xenia-pogue-lock-test PRIVATE -static-libstdc++)
 xe_target_defaults(xenia-pogue-lock-test)
+
+add_executable(xenia-pogue-crash-test EXCLUDE_FROM_ALL ${CMAKE_CURRENT_LIST_DIR}/../tests/crash.cc
+  ${CMAKE_CURRENT_LIST_DIR}/crash.cc)
+target_include_directories(xenia-pogue-crash-test PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+target_link_libraries(xenia-pogue-crash-test PRIVATE xenia-base fmt)
+target_link_options(xenia-pogue-crash-test PRIVATE -static-libstdc++)
+xe_target_defaults(xenia-pogue-crash-test)
 
 add_executable(xenia-pogue-files-test EXCLUDE_FROM_ALL ${CMAKE_CURRENT_LIST_DIR}/../tests/files.cc)
 target_link_libraries(xenia-pogue-files-test PRIVATE ${XENIA_POGUE_LIBRARIES})

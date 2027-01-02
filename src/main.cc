@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "content.h"
+#include "crash.h"
 #include "finder.h"
 #include "games.h"
 #include "menu.h"
@@ -32,6 +33,7 @@
 #include "third_party/rapidjson/include/rapidjson/prettywriter.h"
 #include "third_party/rapidjson/include/rapidjson/stringbuffer.h"
 #include "third_party/utfcpp/source/utf8.h"
+#include "version.h"
 #include "watch.h"
 #include "window.h"
 #include "words.h"
@@ -64,6 +66,8 @@
 
 DECLARE_int32(draw_resolution_scale_x);
 DECLARE_int32(network_tunnel_port);
+DECLARE_bool(log_append);
+DECLARE_path(log_file);
 DECLARE_string(network_transport);
 DECLARE_string(network_tunnel_address);
 
@@ -122,8 +126,8 @@ struct Launch {
   bool only_players = false;
 };
 
-// xenia's settings start from the values Pogue wants, with no settings file; later ones win
-void ApplySettings(const std::vector<std::string>& more) {
+// xenia's settings start from the values Pogue wants, with no settings file; later ones win. Says which ones, for the log
+std::vector<std::string> ApplySettings(const std::vector<std::string>& more) {
   const fs::path data = DataFolder();
   std::error_code error;
   fs::create_directories(data, error);
@@ -180,6 +184,42 @@ void ApplySettings(const std::vector<std::string>& more) {
   int count = int(settings.size());
   char** values = args.data();
   cvar::ParseLaunchArguments(count, values, "", {});
+  return {settings.begin() + 1, settings.end()};
+}
+
+// What made this log and how it was set, on one line. A file is named without its folders
+std::string RunLine(const Launch& launch, const std::vector<std::string>& settings) {
+  std::string line = fmt::format("xenia-pogue {} (xenia-edge {}){}", XENIA_POGUE_VERSION, XE_BUILD_COMMIT_SHORT,
+                                 launch.windowed ? ", windowed" : "");
+  if (!launch.lan_peers.empty()) {
+    line += ", lan_peers given";
+  }
+  for (const std::string& setting : settings) {
+    const size_t value = setting.find('=') + 1;
+    line += " ";
+    if (value && value < setting.size() && setting[value] == '/') {
+      line += setting.substr(0, value) + fs::path(setting.substr(value)).filename().string();
+    } else {
+      line += setting;
+    }
+  }
+  for (char& c : line) {
+    // (the names of patches are kept apart by one)
+    if (c == '\x1F') {
+      c = ';';
+    } else if (uint8_t(c) < ' ') {
+      c = ' ';
+    }
+  }
+  return line;
+}
+
+// The run before this one is kept beside it
+void KeepLastLog() {
+  if (!cvars::log_append) {
+    std::error_code error;
+    fs::rename(cvars::log_file, cvars::log_file.parent_path() / "log.old.txt", error);
+  }
 }
 
 // When a game that was paused went on, to finish what it was saving
@@ -768,7 +808,7 @@ int Main(std::vector<std::string> args) {
   if (!launch.no_patches.empty()) {
     launch.settings.push_back("disabled_patches=" + launch.no_patches);
   }
-  ApplySettings(launch.settings);
+  const std::vector<std::string> settings = ApplySettings(launch.settings);
   xe::net::secure::SetPeerFinder(MakeFinder(launch.lan_peers));
 
   if (command == "info" && rest.size() == 1) {
@@ -790,7 +830,10 @@ int Main(std::vector<std::string> args) {
       PrintError("the game's files are missing");
       return 1;
     }
+    KeepLastLog();
     xe::InitializeLogging("xenia-pogue");
+    XELOGI("{}", RunLine(launch, settings));
+    crash::Install(cvars::log_file);
     return Game(std::move(launch)).Run();
   }
   return usage();

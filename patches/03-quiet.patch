@@ -779,7 +779,7 @@ index ab1500e764..f75532f9c0 100644
    std::atomic<CodeFaultHook> code_fault_hook_{nullptr};
    std::atomic<DataFaultHook> data_fault_hook_{nullptr};
 diff --git a/src/xenia/emulator.cc b/src/xenia/emulator.cc
-index 497eddd0f7..e3c382ad39 100644
+index 497eddd0f7..1f8a328190 100644
 --- a/src/xenia/emulator.cc
 +++ b/src/xenia/emulator.cc
 @@ -51,7 +51,6 @@
@@ -984,7 +984,27 @@ index 497eddd0f7..e3c382ad39 100644
  }
  
  bool Emulator::ExceptionCallbackThunk(Exception* ex, void* data) {
-@@ -2349,15 +2230,8 @@ void Emulator::ReportGuestCrash(kernel::XThread* thread, uint32_t pc,
+@@ -2167,6 +2048,9 @@ static thread_local PendingDataFault pending_data_fault;
+       FormatHostFault(fault.host, thread));
+ }
+ 
++// xenia-pogue's own, where it is the program (src/crash.cc)
++extern "C" void pogue_log_callers() __attribute__((weak));
++
+ bool Emulator::ExceptionCallback(Exception* ex) {
+   // In-process relaunch/reset frees state under still-running guest threads;
+   // their faults are expected, so park them instead of crashing. The teardown
+@@ -2252,6 +2136,9 @@ bool Emulator::ExceptionCallback(Exception* ex) {
+           fiber_self->handle(), fiber_self->thread_id(), code_name,
+           fault_detail, ex->pc(), module_offset, guest_lr, host_sp,
+           host_sp % 16);
++      if (pogue_log_callers) {
++        pogue_log_callers();
++      }
+       if (xe::IsUnattended()) {
+         ExitUnattended(EXIT_FAILURE, "host crash on a guest thread");
+       }
+@@ -2349,15 +2236,8 @@ void Emulator::ReportGuestCrash(kernel::XThread* thread, uint32_t pc,
    }
    FlushLog();
  
@@ -1002,7 +1022,7 @@ index 497eddd0f7..e3c382ad39 100644
  }
  
  void Emulator::WaitUntilExit() {
-@@ -3012,17 +2886,6 @@ X_STATUS Emulator::PrepareLaunch(const std::filesystem::path& path,
+@@ -3012,17 +2892,6 @@ X_STATUS Emulator::PrepareLaunch(const std::filesystem::path& path,
    main_thread_ = main_thread;
    on_launch(title_id_.value(), title_name_);
  
