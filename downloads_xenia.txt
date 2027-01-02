@@ -17,6 +17,7 @@
 #
 # ---- entries
 
-runtime xenia-pogue3 57dcecd576e79f46bdf954997414049f964b18ac966e35ee910d72c2804ba314 0 https://github.com/geoffwoollams/xenia-pogue/releases/download/xenia-pogue3/xenia-pogue-x86_64.tar.xz
+runtime xenia-pogue4 4abfa245571d2896bdd962815c887c788c12649f04061d4a9d88a5e032f514df 0 https://github.com/geoffwoollams/xenia-pogue/releases/download/xenia-pogue4/xenia-pogue-x86_64.tar.xz
 patches 6233afac92fa05f988ffe9ac4c79ba4a783979c0 c19c66e8d597609c31c256446b1df48558355fcb895b61efaf7f255f8891743f 0 https://github.com/xenia-canary/game-patches/archive/6233afac92fa05f988ffe9ac4c79ba4a783979c0.tar.gz
 pogue-patches 9bebff3db03a6bfa16bcbce0c504d71da9a6e741 6440c964b63b592f90ab5e2e042009ad22aa10a6622addcd746a4ea583906653 1.0.0 https://raw.githubusercontent.com/geoffwoollams/pogue-data/9bebff3db03a6bfa16bcbce0c504d71da9a6e741/patches/xbox360.tar.gz
+#contents 4abfa245571d2896bdd962815c887c788c12649f04061d4a9d88a5e032f514df a3f4afbc621db120dd40a468cc682c20d732826e67bc11d153b4e983eee068d4
