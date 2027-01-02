@@ -51,8 +51,9 @@ class SessionListings {
     uint32_t title_id = 0;
     // Which of the title's versions runs, which anyone can read in listings.
     std::string title_version;
-    // What every copy of the title has, such as its LAN key, which seals the
-    // details of its listings.
+    // What copies of the title share, such as its LAN key, which seals the
+    // details of its listings. Its title ID seals them too, as editions of a
+    // title may have LAN keys of their own.
     std::vector<uint8_t> title_secret;
     // Listings are published again this often to show they're current.
     std::chrono::seconds refresh{60};
@@ -80,6 +81,9 @@ class SessionListings {
   // title's listings, which relays then keep sending so later ones end on the
   // next Tick.
   void Search(std::function<void(Details details)> done);
+  // Which of the title's versions the host of |id| runs, empty unless searches
+  // have found the session.
+  std::string HostVersion(const KeyId& id) const;
   // Publishes the listings that are due and ends the searches that are done.
   void Tick();
 

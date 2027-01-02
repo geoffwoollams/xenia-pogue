@@ -161,7 +161,7 @@ index b99da7385c..abfde3a37e 100644
    // True while a NotifyDevicesChanged() reconcile is pending on the UI
    // thread; coalesces bursts of hotplug events into a single reconcile.
 diff --git a/src/xenia/hid/sdl/sdl_input_driver.cc b/src/xenia/hid/sdl/sdl_input_driver.cc
-index b80b7799c1..47b61f8a9d 100644
+index 967098c625..e0f5723341 100644
 --- a/src/xenia/hid/sdl/sdl_input_driver.cc
 +++ b/src/xenia/hid/sdl/sdl_input_driver.cc
 @@ -20,6 +20,7 @@
@@ -211,7 +211,7 @@ index b80b7799c1..47b61f8a9d 100644
 +      sdl_thread_should_exit_.wait(false, std::memory_order_acquire);
 +      break;
 +    }
-     SDL_PumpEvents();
+     xe::helper::sdl::SDLHelper::PumpEvents();
      xe::threading::Sleep(std::chrono::milliseconds(8));
    }
 @@ -357,8 +368,12 @@ X_RESULT SDLInputDriver::SetState(uint32_t user_index,

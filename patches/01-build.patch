@@ -43,7 +43,7 @@ index 426f924cef..158a77205c 100644
  if(XE_TARGET_X86_64)
    target_compile_definitions(xenia-kernel PRIVATE
 diff --git a/src/xenia/net/CMakeLists.txt b/src/xenia/net/CMakeLists.txt
-index 4dd004e267..cea89c1843 100644
+index 4dd004e267..b2c5802b6f 100644
 --- a/src/xenia/net/CMakeLists.txt
 +++ b/src/xenia/net/CMakeLists.txt
 @@ -1,9 +1,13 @@
@@ -54,7 +54,7 @@ index 4dd004e267..cea89c1843 100644
 +# Play over the internet is left out
 +get_target_property(_net_sources xenia-net SOURCES)
 +list(FILTER _net_sources EXCLUDE REGEX
-+  "/(internet_transport|live_room|session_listings|session_counts|port_mapper|nat_probe)\\.(cc|h)$")
++  "/(internet_transport|live_room|peer_link|session_listings|session_counts|port_mapper|nat_probe)\\.(cc|h)$")
 +set_property(TARGET xenia-net PROPERTY SOURCES ${_net_sources})
 +target_sources(xenia-net PRIVATE title_servers/query_search.cc)
  target_link_libraries(xenia-net PUBLIC mbedtls xenia-base
@@ -158,7 +158,7 @@ index 4f21cb9b99..a176e40023 100644
 -  xe_embed_compressed_bundle(xenia-ui "${_xe_locale_stage}" locale)
 -endif()
 diff --git a/third_party/CMakeLists.txt b/third_party/CMakeLists.txt
-index 76527739b6..0940f01a5b 100644
+index bf9e95174a..0940f01a5b 100644
 --- a/third_party/CMakeLists.txt
 +++ b/third_party/CMakeLists.txt
 @@ -103,42 +103,6 @@ target_include_directories(cxxopts INTERFACE cxxopts/include)
@@ -334,10 +334,15 @@ index 76527739b6..0940f01a5b 100644
  # ==============================================================================
  # snappy
  # ==============================================================================
-@@ -829,13 +705,8 @@ endif()
- # exercised by xenia-apu-sdl / xenia-hid-sdl. Linux builds shared so the
- # runtime dlopen("libSDL3.so.0") path in system_gnulinux.cc can resolve and so
- # linuxdeploy can bundle the .so into the AppImage; Windows/macOS build static.
+@@ -825,46 +701,28 @@ endif()
+ # ==============================================================================
+ # Build SDL3 from source on every platform using upstream's own CMake. Xenia
+ # drives windowing/rendering/GPU directly, so the SDL subsystems we don't
+-# consume are switched off. Only audio + camera + joystick/gamepad/haptic +
+-# events are exercised by xenia-helper-sdl / xenia-apu-sdl / xenia-hid-sdl.
+-# Linux builds shared so the runtime dlopen("libSDL3.so.0") path in
+-# system_gnulinux.cc can resolve and so linuxdeploy can bundle the .so into the
+-# AppImage; Windows/macOS build static.
 -if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 -  set(SDL_SHARED ON CACHE INTERNAL "")
 -  set(SDL_STATIC OFF CACHE INTERNAL "")
@@ -345,12 +350,20 @@ index 76527739b6..0940f01a5b 100644
 -  set(SDL_SHARED OFF CACHE INTERNAL "")
 -  set(SDL_STATIC ON CACHE INTERNAL "")
 -endif()
++# consume are switched off. Only audio + joystick/gamepad/haptic + events are
++# exercised by xenia-apu-sdl / xenia-hid-sdl. Linux builds shared so the
++# runtime dlopen("libSDL3.so.0") path in system_gnulinux.cc can resolve and so
++# linuxdeploy can bundle the .so into the AppImage; Windows/macOS build static.
 +set(SDL_SHARED OFF CACHE INTERNAL "")
 +set(SDL_STATIC ON CACHE INTERNAL "")
  set(SDL_TEST_LIBRARY OFF CACHE INTERNAL "")
  set(SDL_INSTALL OFF CACHE INTERNAL "")
  set(SDL_DISABLE_INSTALL ON CACHE INTERNAL "")
-@@ -846,24 +717,12 @@ set(SDL_RENDER OFF CACHE INTERNAL "")
+-set(SDL_CAMERA ON CACHE INTERNAL "")
++set(SDL_CAMERA OFF CACHE INTERNAL "")
+ set(SDL_DIALOG OFF CACHE INTERNAL "")
+ set(SDL_GPU OFF CACHE INTERNAL "")
+ set(SDL_RENDER OFF CACHE INTERNAL "")
  set(SDL_SENSOR OFF CACHE INTERNAL "")
  set(SDL_HIDAPI_LIBUSB OFF CACHE INTERNAL "")
  
@@ -376,7 +389,36 @@ index 76527739b6..0940f01a5b 100644
  set(SDL_FRIBIDI OFF CACHE INTERNAL "")
  set(SDL_LIBTHAI OFF CACHE INTERNAL "")
  
-@@ -896,7 +755,7 @@ add_subdirectory(SDL3 EXCLUDE_FROM_ALL)
+@@ -883,28 +741,6 @@ if(EXISTS "${_sdl3_cmd}")
+   endif()
+ endif()
+ 
+-# SDL 3.4 lists every size in a V4L2 camera's range, which takes 20 seconds for
+-# the 8192x8192 of an idle v4l2loopback device. Only list common sizes, like
+-# SDL 3.5 does.
+-set(_sdl3_v4l2 "${CMAKE_CURRENT_SOURCE_DIR}/SDL3/src/camera/v4l2/SDL_camera_v4l2.c")
+-if(EXISTS "${_sdl3_v4l2}")
+-  file(READ "${_sdl3_v4l2}" _sdl3_v4l2_content)
+-  string(REPLACE [[
+-                for (int w = minw; w <= maxw; w += stepw) {
+-                    for (int h = minh; h <= maxh; h += steph) {
+-]] [[
+-                static const int sizes[][2] = { { 320, 240 }, { 640, 480 }, { 1280, 720 }, { 1920, 1080 } };
+-                for (int i = 0; i < SDL_arraysize(sizes); ++i) {
+-                    const int w = sizes[i][0];
+-                    const int h = sizes[i][1];
+-                    if (w >= minw && w <= maxw && (w - minw) % SDL_max(stepw, 1) == 0 &&
+-                        h >= minh && h <= maxh && (h - minh) % SDL_max(steph, 1) == 0) {
+-]] _sdl3_v4l2_patched "${_sdl3_v4l2_content}")
+-  if(NOT "${_sdl3_v4l2_patched}" STREQUAL "${_sdl3_v4l2_content}")
+-    file(WRITE "${_sdl3_v4l2}" "${_sdl3_v4l2_patched}")
+-  endif()
+-endif()
+-
+ # SDL3's target_precompile_headers emits /Yu on MSVC, which sccache cannot
+ # cache. Disable PCH so each source compiles standalone and caches across CI.
+ set(CMAKE_DISABLE_PRECOMPILE_HEADERS ON)
+@@ -919,7 +755,7 @@ add_subdirectory(SDL3 EXCLUDE_FROM_ALL)
  set_property(DIRECTORY PROPERTY COMPILE_OPTIONS "${_xe_save_opts}")
  # Consistent target name for downstream link calls.
  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -385,7 +427,7 @@ index 76527739b6..0940f01a5b 100644
  else()
    add_library(SDL3 ALIAS SDL3-static)
  endif()
-@@ -1245,7 +1104,7 @@ ffmpeg_common(libswresample)
+@@ -1268,7 +1104,7 @@ ffmpeg_common(libswresample)
  # ==============================================================================
  # wxWidgets
  # ==============================================================================

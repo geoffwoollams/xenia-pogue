@@ -19,6 +19,7 @@
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/smc.h"
 #include "xenia/kernel/title_id_utils.h"
+#include "xenia/kernel/usb_camera.h"
 #include "xenia/kernel/usb_microphone.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
@@ -90,6 +91,7 @@ KernelState::KernelState(Emulator* emulator)
   xenia_assert(fixed_alloc_worked);
 
   usb_microphone_ = std::make_unique<UsbMicrophone>(this);
+  usb_camera_ = std::make_unique<UsbCamera>(this);
   voice_headset_ = std::make_unique<VoiceHeadset>(this);
 }
 
@@ -106,8 +108,9 @@ KernelState::~KernelState() {
   guest_scheduler_->Shutdown();
   // Guest code may have re-armed one since.
   XTimer::CancelAll();
-  // Their recording and playback threads queue DPCs.
+  // Their capture and playback threads queue DPCs.
   usb_microphone_.reset();
+  usb_camera_.reset();
   voice_headset_.reset();
   for (auto& dpcs : processor_dpcs_) {
     dpcs.thread.reset();
@@ -1488,6 +1491,14 @@ void KernelState::CompleteOverlappedImmediateEx(uint32_t overlapped_ptr,
                        XThread::GetCurrentThreadHandle());
 }
 
+void KernelState::RunDeferred(std::function<void()> function) {
+  {
+    std::lock_guard lock(dispatch_mutex_);
+    dispatch_queue_.push_back(std::move(function));
+  }
+  dispatch_cond_.notify_all();
+}
+
 void KernelState::CompleteOverlappedDeferred(
     std::function<void()> completion_callback, uint32_t overlapped_ptr,
     X_RESULT result, std::function<void()> pre_callback,
@@ -1531,9 +1542,8 @@ void KernelState::CompleteOverlappedDeferredEx(
     std::function<void()> post_callback) {
   PendOverlapped(overlapped_ptr);
   const X_HANDLE thread_handle = XThread::GetCurrentThreadHandle();
-  std::lock_guard lock(dispatch_mutex_);
-  dispatch_queue_.push_back([this, completion_callback, overlapped_ptr,
-                             thread_handle, pre_callback, post_callback]() {
+  RunDeferred([this, completion_callback, overlapped_ptr, thread_handle,
+               pre_callback, post_callback]() {
     if (pre_callback) {
       pre_callback();
     }
@@ -1545,7 +1555,6 @@ void KernelState::CompleteOverlappedDeferredEx(
       post_callback();
     }
   });
-  dispatch_cond_.notify_all();
 }
 
 // this only gets triggered once per ms at most, so fields other than tick count

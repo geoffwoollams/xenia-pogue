@@ -22,6 +22,7 @@
 #include <thread>
 #include <utility>
 
+#include "third_party/fmt/include/fmt/format.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/threading.h"
 #include "xenia/net/host_interfaces.h"
@@ -42,6 +43,13 @@ constexpr uint32_t kPumpWaitMs = 250;
 constexpr auto kListingsTick = std::chrono::milliseconds(100);
 // How long no relay may be reachable while one is needed before it's logged.
 constexpr auto kRelaysDownWarning = std::chrono::seconds(15);
+// A session left this soon after someone connected may be one the title
+// refused.
+constexpr auto kRefusalWindow = std::chrono::seconds(15);
+// One left this long after plays with the host's version.
+constexpr auto kAcceptedAfter = std::chrono::minutes(2);
+// How long before the player is told the same again.
+constexpr auto kWarningGap = std::chrono::minutes(5);
 // How long going away waits for the relays to take what it said last.
 constexpr auto kFlushTimeout = std::chrono::milliseconds(1000);
 // Instances heard on the LAN this recently are reached there, not through the
@@ -54,6 +62,13 @@ constexpr KeyId kTestRoom = {};
 
 class InternetTransport;
 
+// Whether |frame| is worth sending again. TCP does that itself, and voice alone
+// is of no use late.
+bool WantsConfirmation(std::span<const uint8_t> frame) {
+  const auto decoded = secure::DecodeFrame(frame);
+  return decoded && secure::DatagramWithGameData(decoded->payload);
+}
+
 // Every internet transport alive, for LeaveInternet.
 struct Registry {
   std::mutex mutex;
@@ -63,6 +78,16 @@ struct Registry {
 Registry& registry() {
   static Registry registry;
   return registry;
+}
+
+// "95 seconds", "12 minutes" or "9 hours".
+std::string RoughTime(std::chrono::seconds time) {
+  if (time < std::chrono::minutes(2)) {
+    return fmt::format("{} seconds", time.count());
+  }
+  const auto minutes = time.count() / 60;
+  return minutes < 120 ? fmt::format("{} minutes", minutes)
+                       : fmt::format("{} hours", minutes / 60);
 }
 
 void LogNat(NatType nat) {
@@ -200,8 +225,9 @@ class InternetTransport final : public secure::PacketTransport {
     }
     // A peer that just left takes the frame nowhere, as a LAN without the
     // machine would.
+    const bool confirm = WantsConfirmation(frame);
     for (const auto& room : Rooms()) {
-      if (room->Send(*peer, frame)) {
+      if (room->Send(*peer, frame, confirm)) {
         break;
       }
     }
@@ -238,11 +264,23 @@ class InternetTransport final : public secure::PacketTransport {
   void JoinSession(const KeyId& id, const Key& key) override {
     std::vector<uint8_t> secret(id.begin(), id.end());
     secret.insert(secret.end(), key.begin(), key.end());
+    const auto listings = Listings(false);
+    const std::string host = listings ? listings->HostVersion(id) : "";
+    const std::string& own = config_.listings.title_version;
+    if (!host.empty() && !own.empty() && host != own) {
+      XELOGI(
+          "XNet: the session's host runs version {} of the title and this "
+          "console {}, which not every title lets play together",
+          host, own);
+      std::lock_guard lock(mutex_);
+      other_versions_[id] = {host, {}};
+    }
     Join(id, secret);
   }
 
   void LeaveSession(const KeyId& id) override {
     std::shared_ptr<LiveRoom> room;
+    std::string refused;
     {
       std::lock_guard lock(mutex_);
       const auto found = rooms_.find(id);
@@ -254,9 +292,40 @@ class InternetTransport final : public secure::PacketTransport {
       if (mapper_) {
         mapper_->Unmap(room->port());
       }
+      const auto other = other_versions_.extract(id);
+      if (other && other.mapped().connected) {
+        const auto& [version, connected] = other.mapped();
+        const auto stayed = Clock::now() - *connected;
+        if (stayed >= kAcceptedAfter) {
+          accepted_versions_.insert(version);
+        } else if (stayed < kRefusalWindow &&
+                   !accepted_versions_.contains(version)) {
+          refused = version;
+        }
+      }
+    }
+    if (!refused.empty()) {
+      Warn(fmt::format(
+          "If you couldn't join, the host has version {} and you have {}",
+          refused, config_.listings.title_version));
     }
     // Gone here unless a Send still holds it, outside the lock its threads
     // take.
+  }
+
+  void Unanswered(const KeyId& id) override {
+    bool alone;
+    {
+      std::lock_guard lock(mutex_);
+      const auto found = rooms_.find(id);
+      // Nobody is heard without a relay, which is told by itself.
+      alone = found != rooms_.end() && found->second->alone() &&
+              relays_->connected();
+    }
+    // A room that heard someone tells why they don't connect itself.
+    if (alone) {
+      Warn("Nobody in the session answered, the host may have left");
+    }
   }
 
   void ListSession(const KeyId& id,
@@ -339,13 +408,24 @@ class InternetTransport final : public secure::PacketTransport {
             [this, id](PeerId peer, std::span<const uint8_t> frame) {
               Arrived(frame, peer, id == kTestRoom);
             },
-            {},
+            [this, id](PeerId) {
+              std::lock_guard lock(mutex_);
+              const auto other = other_versions_.find(id);
+              if (other != other_versions_.end() && !other->second.connected) {
+                other->second.connected = Clock::now();
+              }
+            },
             [this](PeerId peer) { Forget(peer); },
             [this, id](uint16_t from, uint16_t to) {
               std::lock_guard lock(mutex_);
               if (mapper_) {
                 mapper_->Unmap(from);
                 Forward(id, to);
+              }
+            },
+            [this](PeerId peer, std::string_view reason) {
+              if (!InReach(peer)) {
+                Warn(reason);
               }
             }});
     if (config_.upnp && !mapper_) {
@@ -395,6 +475,15 @@ class InternetTransport final : public secure::PacketTransport {
     });
   }
 
+  // Whether |peer| is connected in any room.
+  bool InReach(PeerId peer) {
+    std::lock_guard lock(mutex_);
+    return std::ranges::any_of(rooms_, [&](const auto& room) {
+      const auto connected = room.second->connected();
+      return std::ranges::find(connected, peer) != connected.end();
+    });
+  }
+
   std::vector<std::shared_ptr<LiveRoom>> Rooms() {
     std::lock_guard lock(mutex_);
     std::vector<std::shared_ptr<LiveRoom>> rooms;
@@ -418,8 +507,84 @@ class InternetTransport final : public secure::PacketTransport {
           listings->Tick();
         }
         WatchRelays();
+        WatchNat();
+        WatchClock();
+        TellWarnings();
       }
     }
+  }
+
+  // Tells the player |text| from the pump thread, as a room's thread may be
+  // waited for under locks that |warned| would take.
+  void Warn(std::string_view text) {
+    std::lock_guard lock(mutex_);
+    // Leaving closes every room, which is no news to a player who quits.
+    if (!left_) {
+      warnings_.emplace_back(text);
+    }
+  }
+
+  void TellWarnings() {
+    std::vector<std::string> warnings;
+    {
+      std::lock_guard lock(mutex_);
+      warnings.swap(warnings_);
+    }
+    const auto now = Clock::now();
+    for (const auto& text : warnings) {
+      const auto [told, first] = warnings_told_.try_emplace(text, now);
+      if (!first && now - told->second < kWarningGap) {
+        continue;
+      }
+      told->second = now;
+      if (config_.warned) {
+        config_.warned(text);
+      }
+    }
+  }
+
+  // Warns once when nothing gets in over UDP though the internet is in reach.
+  // On the pump thread.
+  void WatchNat() {
+    if (nat_warned_) {
+      return;
+    }
+    {
+      std::lock_guard lock(mutex_);
+      if (nat_ != NatType::kNoUdp || !relays_->connected()) {
+        return;
+      }
+    }
+    nat_warned_ = true;
+    Warn("Players can't reach you, a firewall may be blocking UDP");
+  }
+
+  // Warns once when the clock is so far off that others miss sessions this
+  // machine lists, or this one theirs. On the pump thread.
+  void WatchClock() {
+    if (clock_warned_) {
+      return;
+    }
+    nostr::RelayPool* relays;
+    {
+      std::lock_guard lock(mutex_);
+      relays = relays_.get();
+    }
+    const auto offset = relays ? relays->clock_offset() : std::nullopt;
+    if (!offset || std::chrono::abs(*offset) <=
+                       config_.listings.freshness - config_.listings.refresh) {
+      return;
+    }
+    clock_warned_ = true;
+    const std::string off =
+        fmt::format("{} {}", RoughTime(std::chrono::abs(*offset)),
+                    offset->count() > 0 ? "fast" : "slow");
+    XELOGW(
+        "Nostr: this PC's clock is {}, so sessions over the internet may not "
+        "show up or connect. Syncing the clock in the system's settings should "
+        "fix it",
+        off);
+    Warn(fmt::format("This PC's clock is {}, sync it to play online", off));
   }
 
   // Logs once when rooms or listings need the relays and none is reachable,
@@ -456,6 +621,7 @@ class InternetTransport final : public secure::PacketTransport {
           "Nostr: no relay can be reached, so sessions over the internet "
           "can't be listed, found or joined. Check the internet connection or "
           "network_nostr_relays.");
+      Warn("No relay can be reached, so online sessions won't work");
       relays_warned_ = true;
       // Reaching them again is told as at first.
       relays_reached_ = false;
@@ -525,6 +691,15 @@ class InternetTransport final : public secure::PacketTransport {
   std::shared_ptr<nostr::RelayPool> relays_;
   std::map<KeyId, std::shared_ptr<LiveRoom>> rooms_;
   std::shared_ptr<SessionListings> listings_;
+  // The sessions whose host runs another version of the title.
+  struct OtherVersion {
+    std::string version;
+    // When the first member connected.
+    std::optional<Clock::time_point> connected;
+  };
+  std::map<KeyId, OtherVersion> other_versions_;
+  // Those the title stayed in a session with.
+  std::set<std::string> accepted_versions_;
   // Made with the first room when UPnP is on.
   std::unique_ptr<PortMapper> mapper_;
   // Unknown until the probe the first room starts is done.
@@ -532,6 +707,8 @@ class InternetTransport final : public secure::PacketTransport {
   std::thread nat_probe_;
   // By LeaveInternet, after which nothing is joined or listed.
   bool left_ = false;
+  // What the pump has yet to tell the player.
+  std::vector<std::string> warnings_;
 
   std::atomic<bool> stopping_{false};
   std::thread pump_;
@@ -539,6 +716,10 @@ class InternetTransport final : public secure::PacketTransport {
   std::optional<Clock::time_point> relays_unreachable_since_;
   bool relays_warned_ = false;
   bool relays_reached_ = false;
+  bool nat_warned_ = false;
+  bool clock_warned_ = false;
+  // When the player was last told each.
+  std::map<std::string, Clock::time_point> warnings_told_;
 };
 
 }  // namespace

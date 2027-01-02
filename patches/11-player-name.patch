@@ -1,16 +1,16 @@
 diff --git a/src/xenia/kernel/xam/user_profile.h b/src/xenia/kernel/xam/user_profile.h
-index 2fc14aa063..fed7152d3e 100644
+index 68273390a3..046513eec3 100644
 --- a/src/xenia/kernel/xam/user_profile.h
 +++ b/src/xenia/kernel/xam/user_profile.h
-@@ -10,6 +10,7 @@
- #ifndef XENIA_KERNEL_XAM_USER_PROFILE_H_
+@@ -11,6 +11,7 @@
  #define XENIA_KERNEL_XAM_USER_PROFILE_H_
  
+ #include <filesystem>
 +#include <functional>
  #include <map>
  #include <memory>
  #include <mutex>
-@@ -17,6 +18,7 @@
+@@ -18,6 +19,7 @@
  #include <unordered_map>
  #include <vector>
  
@@ -18,7 +18,7 @@ index 2fc14aa063..fed7152d3e 100644
  #include "xenia/kernel/xam/user_property.h"
  #include "xenia/kernel/xam/xam.h"
  #include "xenia/kernel/xam/xdbf/gpd_info_profile.h"
-@@ -118,7 +120,14 @@ class UserProfile {
+@@ -123,7 +125,14 @@ class UserProfile {
                 : xuid_;
    }
  
@@ -34,7 +34,7 @@ index 2fc14aa063..fed7152d3e 100644
    // With no Live service to sign in to, a Live-enabled profile counts as
    // signed in to Live.
    uint32_t signin_state() const {
-@@ -171,6 +180,7 @@ class UserProfile {
+@@ -176,6 +185,7 @@ class UserProfile {
  
    TitleAchievementStats GetTitleAchievementStats(uint32_t title_id) const {
      TitleAchievementStats stats;
@@ -42,7 +42,7 @@ index 2fc14aa063..fed7152d3e 100644
  
      // Get the GPD for this title
      auto it = games_gpd_.find(title_id);
-@@ -191,16 +201,29 @@ class UserProfile {
+@@ -196,16 +206,29 @@ class UserProfile {
      return stats;
    }
  
@@ -72,7 +72,7 @@ index 2fc14aa063..fed7152d3e 100644
    std::vector<Property> properties_;  // Includes contexts!
    std::mutex prop_mutex;              // 5841089C
  
-@@ -215,7 +238,12 @@ class UserProfile {
+@@ -220,7 +243,12 @@ class UserProfile {
    void WriteProfileIcon(XTileType tile_type,
                          std::span<const uint8_t> icon_data);
    std::vector<uint8_t> LoadGpd(const uint32_t title_id);

@@ -620,10 +620,10 @@ index fb7253d024..01b67ef9af 100644
    if (entry == user->games_gpd_.cend()) {
      return std::nullopt;
 diff --git a/src/xenia/kernel/xam/user_profile.cc b/src/xenia/kernel/xam/user_profile.cc
-index a6f895858a..d0928abee7 100644
+index 376feed001..6bdd9ae396 100644
 --- a/src/xenia/kernel/xam/user_profile.cc
 +++ b/src/xenia/kernel/xam/user_profile.cc
-@@ -10,13 +10,19 @@
+@@ -10,14 +10,19 @@
  #include "xenia/kernel/xam/user_profile.h"
  
  #include <array>
@@ -632,7 +632,7 @@ index a6f895858a..d0928abee7 100644
  
  #include "embedded_app_icon.h"
  #include "third_party/fmt/include/fmt/format.h"
-+#include "xenia/base/filesystem.h"
+ #include "xenia/base/filesystem.h"
 +#include "xenia/base/logging.h"
  #include "xenia/base/png_utils.h"
 +#include "xenia/base/utf8.h"
@@ -643,7 +643,7 @@ index a6f895858a..d0928abee7 100644
  
  namespace xe {
  namespace kernel {
-@@ -67,23 +73,64 @@ const GpdInfo* UserProfile::GetGpd(const uint32_t title_id) const {
+@@ -85,23 +90,64 @@ const GpdInfo* UserProfile::GetGpd(const uint32_t title_id) const {
  }
  
  void UserProfile::LoadProfileGpds() {
@@ -715,7 +715,7 @@ index a6f895858a..d0928abee7 100644
    }
  }
  
-@@ -237,6 +284,8 @@ std::vector<uint8_t> UserProfile::LoadGpd(const uint32_t title_id) {
+@@ -255,6 +301,8 @@ std::vector<uint8_t> UserProfile::LoadGpd(const uint32_t title_id) {
      return {};
    }
  
@@ -724,7 +724,7 @@ index a6f895858a..d0928abee7 100644
    vfs::File* file;
    auto result = entry->Open(vfs::FileAccess::kFileReadData, &file);
    if (result != X_STATUS_SUCCESS) {
-@@ -254,6 +303,7 @@ std::vector<uint8_t> UserProfile::LoadGpd(const uint32_t title_id) {
+@@ -272,6 +320,7 @@ std::vector<uint8_t> UserProfile::LoadGpd(const uint32_t title_id) {
          "User {} (XUID: {:016X}) cannot read profile GPD! Status: {:08X} read: "
          "{}/{} bytes",
          name(), xuid(), result, read_size, entry->size());
@@ -732,7 +732,7 @@ index a6f895858a..d0928abee7 100644
      return {};
    }
  
-@@ -262,35 +312,60 @@ std::vector<uint8_t> UserProfile::LoadGpd(const uint32_t title_id) {
+@@ -280,35 +329,60 @@ std::vector<uint8_t> UserProfile::LoadGpd(const uint32_t title_id) {
  }
  
  bool UserProfile::WriteGpd(const uint32_t title_id) {
@@ -811,10 +811,10 @@ index a6f895858a..d0928abee7 100644
    if (it == games_gpd_.end()) {
      return false;
 diff --git a/src/xenia/kernel/xam/user_tracker.cc b/src/xenia/kernel/xam/user_tracker.cc
-index fe10b8eece..b340af2d9e 100644
+index 28dd0b647c..89b40a5203 100644
 --- a/src/xenia/kernel/xam/user_tracker.cc
 +++ b/src/xenia/kernel/xam/user_tracker.cc
-@@ -75,6 +75,7 @@ bool UserTracker::UnlockAchievement(uint64_t xuid, uint32_t achievement_id) {
+@@ -76,6 +76,7 @@ bool UserTracker::UnlockAchievement(uint64_t xuid, uint32_t achievement_id) {
      return false;
    }
  
@@ -822,7 +822,7 @@ index fe10b8eece..b340af2d9e 100644
    // Update data in profile gpd.
    auto title_info = user->dashboard_gpd_.GetTitleInfo(spa_data_->title_id());
    if (!title_info) {
-@@ -119,6 +120,7 @@ bool UserTracker::UnlockAchievement(uint64_t xuid, uint32_t achievement_id) {
+@@ -120,6 +121,7 @@ bool UserTracker::UnlockAchievement(uint64_t xuid, uint32_t achievement_id) {
        xuid, spa_data_->title_id(),
        UserSettingId::XPROFILE_GAMERCARD_TITLE_ACHIEVEMENTS_EARNED, 1);
  
@@ -830,7 +830,7 @@ index fe10b8eece..b340af2d9e 100644
    FlushUserData(xuid);
    return true;
  }
-@@ -147,6 +149,7 @@ void UserTracker::AddTitleToPlayedList() {
+@@ -206,6 +208,7 @@ void UserTracker::AddTitleToPlayedList() {
  }
  
  void UserTracker::AddTitleToPlayedList(uint64_t xuid) {
@@ -838,7 +838,7 @@ index fe10b8eece..b340af2d9e 100644
    auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
    if (!user) {
      return;
-@@ -173,6 +176,10 @@ void UserTracker::AddTitleToPlayedList(uint64_t xuid) {
+@@ -236,6 +239,10 @@ void UserTracker::AddTitleToPlayedList(uint64_t xuid) {
      user->dashboard_gpd_.AddNewTitle(spa_data_);
      UpdateSettingValue(xuid, kDashboardID,
                         UserSettingId::XPROFILE_GAMERCARD_TITLES_PLAYED, 1);
@@ -849,7 +849,7 @@ index fe10b8eece..b340af2d9e 100644
      title_info = user->dashboard_gpd_.GetTitleInfo(title_id);
    }
    // Normally we only need to update last booted time. Everything else is filled
-@@ -183,6 +190,7 @@ void UserTracker::AddTitleToPlayedList(uint64_t xuid) {
+@@ -246,6 +253,7 @@ void UserTracker::AddTitleToPlayedList(uint64_t xuid) {
  }
  
  void UserTracker::RemoveTitleFromPlayedList(uint64_t xuid, uint32_t title_id) {
@@ -857,7 +857,7 @@ index fe10b8eece..b340af2d9e 100644
    auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
    if (!user) {
      return;
-@@ -228,6 +236,7 @@ bool UserTracker::IsUserTracked(uint64_t xuid) const {
+@@ -291,6 +299,7 @@ bool UserTracker::IsUserTracked(uint64_t xuid) const {
  
  std::optional<TitleInfo> UserTracker::GetUserTitleInfo(
      uint64_t xuid, uint32_t title_id) const {
@@ -865,7 +865,7 @@ index fe10b8eece..b340af2d9e 100644
    if (!IsUserTracked(xuid)) {
      XELOGW("{}: User is not on tracking list!", __func__);
      return std::nullopt;
-@@ -266,6 +275,7 @@ std::optional<TitleInfo> UserTracker::GetUserTitleInfo(
+@@ -329,6 +338,7 @@ std::optional<TitleInfo> UserTracker::GetUserTitleInfo(
  }
  
  std::vector<TitleInfo> UserTracker::GetPlayedTitles(uint64_t xuid) const {
@@ -873,7 +873,7 @@ index fe10b8eece..b340af2d9e 100644
    auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
    if (!user) {
      return {};
-@@ -348,6 +358,7 @@ void UserTracker::UpdateMissingAchievemntsIcons() {
+@@ -411,6 +421,7 @@ void UserTracker::UpdateMissingAchievemntsIcons() {
  }
  
  void UserTracker::UpdateSpaInfo(SpaInfo* spa_info) {
@@ -881,7 +881,7 @@ index fe10b8eece..b340af2d9e 100644
    spa_data_ = spa_info;
  
    if (!spa_data_) {
-@@ -430,6 +441,7 @@ void UserTracker::UpdateProfileGpd() {
+@@ -506,6 +517,7 @@ void UserTracker::UpdateProfileGpd() {
  
  std::vector<Achievement> UserTracker::GetUserTitleAchievements(
      uint64_t xuid, uint32_t title_id) const {
@@ -889,7 +889,7 @@ index fe10b8eece..b340af2d9e 100644
    auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
    if (!user) {
      return {};
-@@ -459,6 +471,7 @@ std::vector<Achievement> UserTracker::GetUserTitleAchievements(
+@@ -550,6 +562,7 @@ std::vector<AvatarAward> UserTracker::GetUserTitleAvatarAwards(
  
  std::span<const uint8_t> UserTracker::GetAchievementIcon(
      uint64_t xuid, uint32_t title_id, uint32_t achievement_id) const {
@@ -897,7 +897,7 @@ index fe10b8eece..b340af2d9e 100644
    auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
    if (!user) {
      return {};
-@@ -478,6 +491,10 @@ std::span<const uint8_t> UserTracker::GetAchievementIcon(
+@@ -569,6 +582,10 @@ std::span<const uint8_t> UserTracker::GetAchievementIcon(
  }
  
  void UserTracker::AddProperty(const uint64_t xuid, const Property* property) {
@@ -908,7 +908,7 @@ index fe10b8eece..b340af2d9e 100644
    auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
    if (!user) {
      return;
-@@ -568,6 +585,7 @@ const Property* UserTracker::GetProperty(const uint64_t xuid,
+@@ -659,6 +676,7 @@ const Property* UserTracker::GetProperty(const uint64_t xuid,
  
  std::optional<UserSetting> UserTracker::GetGpdSetting(
      UserProfile* user, uint32_t title_id, uint32_t setting_id) const {
@@ -916,7 +916,7 @@ index fe10b8eece..b340af2d9e 100644
    auto game_gpd = user->games_gpd_.find(title_id);
    if (game_gpd != user->games_gpd_.cend()) {
      auto setting = game_gpd->second.GetSetting(setting_id);
-@@ -642,7 +660,7 @@ std::pair<uint32_t, uint32_t> UserTracker::GetUserSubscriptionData(
+@@ -728,7 +746,7 @@ std::pair<uint32_t, uint32_t> UserTracker::GetUserSubscriptionData(
  }
  
  void UserTracker::UpdateContext(uint64_t xuid, uint32_t id, uint32_t value) {
@@ -925,7 +925,7 @@ index fe10b8eece..b340af2d9e 100644
      return;
    }
  
-@@ -678,7 +696,7 @@ void UserTracker::UpdateContext(uint64_t xuid, uint32_t id, uint32_t value) {
+@@ -764,7 +782,7 @@ void UserTracker::UpdateContext(uint64_t xuid, uint32_t id, uint32_t value) {
  
  std::optional<uint32_t> UserTracker::GetUserContext(uint64_t xuid,
                                                      uint32_t id) const {
@@ -934,7 +934,7 @@ index fe10b8eece..b340af2d9e 100644
      return std::nullopt;
    }
  
-@@ -758,6 +776,7 @@ std::vector<AttributeKey> UserTracker::GetUserPropertyIds(uint64_t xuid) const {
+@@ -844,6 +862,7 @@ std::vector<AttributeKey> UserTracker::GetUserPropertyIds(uint64_t xuid) const {
  void UserTracker::UpdateSettingValue(uint64_t xuid, uint32_t title_id,
                                       UserSettingId setting_id,
                                       int32_t difference) {
@@ -942,7 +942,7 @@ index fe10b8eece..b340af2d9e 100644
    if (!IsUserTracked(xuid)) {
      return;
    }
-@@ -802,12 +821,14 @@ void UserTracker::UpsertSetting(uint64_t xuid, uint32_t title_id,
+@@ -888,12 +907,14 @@ void UserTracker::UpsertSetting(uint64_t xuid, uint32_t title_id,
      title_id = spa_data_ ? spa_data_->title_id() : kernel_state()->title_id();
    }
  
@@ -957,7 +957,7 @@ index fe10b8eece..b340af2d9e 100644
    FlushUserData(xuid);
  }
  
-@@ -854,6 +875,7 @@ bool UserTracker::UpdateUserIcon(uint64_t xuid,
+@@ -940,6 +961,7 @@ bool UserTracker::UpdateUserIcon(uint64_t xuid,
  std::span<const uint8_t> UserTracker::GetIcon(uint64_t xuid, uint32_t title_id,
                                                XTileType tile_type,
                                                uint64_t tile_id) const {
@@ -965,7 +965,7 @@ index fe10b8eece..b340af2d9e 100644
    auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
    if (!user) {
      return {};
-@@ -903,6 +925,7 @@ std::span<const uint8_t> UserTracker::GetIcon(uint64_t xuid, uint32_t title_id,
+@@ -1032,6 +1054,7 @@ bool UserTracker::WriteIcon(uint64_t xuid, uint32_t title_id,
  }
  
  void UserTracker::RefreshTitleSummary(uint64_t xuid, uint32_t title_id) {
@@ -1005,7 +1005,7 @@ index 2922915db5..878ffbe4ba 100644
  
  void XamState::SetContentRegisterCallback(uint32_t callback) {
 diff --git a/src/xenia/kernel/xam/xam_state.h b/src/xenia/kernel/xam/xam_state.h
-index 727ca8cfce..b9a72786a3 100644
+index 4e668f650c..0701671eb8 100644
 --- a/src/xenia/kernel/xam/xam_state.h
 +++ b/src/xenia/kernel/xam/xam_state.h
 @@ -11,9 +11,11 @@
@@ -1029,7 +1029,7 @@ index 727ca8cfce..b9a72786a3 100644
  
    UserProfile* GetUserProfile(uint32_t user_index) const;
    UserProfile* GetUserProfile(uint64_t xuid) const;
-@@ -112,7 +114,10 @@ class XamState {
+@@ -115,7 +117,10 @@ class XamState {
    std::unique_ptr<ProfileManager> profile_manager_;
    std::unique_ptr<DashMouse> dash_mouse_;
  
@@ -1041,21 +1041,8 @@ index 727ca8cfce..b9a72786a3 100644
  
    // Custom XAM stuff
    std::array<uint32_t, 0x12> language_fallback_address_{};
-diff --git a/src/xenia/kernel/xam/xdbf/gpd_info.cc b/src/xenia/kernel/xam/xdbf/gpd_info.cc
-index dfe8565680..07124c3182 100644
---- a/src/xenia/kernel/xam/xdbf/gpd_info.cc
-+++ b/src/xenia/kernel/xam/xdbf/gpd_info.cc
-@@ -302,7 +302,7 @@ void GpdInfo::ResizeEntryTable() {
-   }
- 
-   if (header_.free_used >= header_.free_count) {
--    header_.free_used =
-+    header_.free_count =
-         xe::round_up(header_.free_used + 1, base_entry_count, true);
-   }
- }
 diff --git a/src/xenia/kernel/xam/xdbf/spa_info.cc b/src/xenia/kernel/xam/xdbf/spa_info.cc
-index dbf41b115c..2fb55bb3fa 100644
+index 10585f44f4..51c3fbd993 100644
 --- a/src/xenia/kernel/xam/xdbf/spa_info.cc
 +++ b/src/xenia/kernel/xam/xdbf/spa_info.cc
 @@ -9,6 +9,8 @@
@@ -1067,7 +1054,7 @@ index dbf41b115c..2fb55bb3fa 100644
  #include <tuple>
  
  namespace xe {
-@@ -49,12 +51,21 @@ bool operator<=(const SpaInfo& first, const SpaInfo& second) {
+@@ -50,12 +52,21 @@ bool operator<=(const SpaInfo& first, const SpaInfo& second) {
    return first < second || first == second;
  }
  
@@ -1090,7 +1077,7 @@ index dbf41b115c..2fb55bb3fa 100644
        continue;
      }
  
-@@ -65,11 +76,18 @@ void SpaInfo::LoadLanguageData() {
+@@ -66,11 +77,18 @@ void SpaInfo::LoadLanguageData() {
  
      const uint8_t* ptr = section->data.data() + sizeof(XdbfSectionHeaderEx);
  
@@ -1109,7 +1096,7 @@ index dbf41b115c..2fb55bb3fa 100644
  
        std::string string_data = std::string(
            reinterpret_cast<const char*>(ptr + sizeof(XdbfStringTableEntry)),
-@@ -87,7 +105,7 @@ void SpaInfo::LoadLanguageData() {
+@@ -88,7 +106,7 @@ void SpaInfo::LoadLanguageData() {
  void SpaInfo::LoadAchievements() {
    auto section =
        GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXach);
@@ -1118,7 +1105,7 @@ index dbf41b115c..2fb55bb3fa 100644
      return;
    }
  
-@@ -99,7 +117,10 @@ void SpaInfo::LoadAchievements() {
+@@ -100,7 +118,10 @@ void SpaInfo::LoadAchievements() {
    AchievementTableEntry* ptr = reinterpret_cast<AchievementTableEntry*>(
        section->data.data() + sizeof(XdbfSectionHeaderEx));
  
@@ -1130,7 +1117,28 @@ index dbf41b115c..2fb55bb3fa 100644
      achievements_.push_back(&ptr[i]);
    }
  }
-@@ -108,7 +129,8 @@ void SpaInfo::LoadProperties() {
+@@ -108,7 +129,7 @@ void SpaInfo::LoadAchievements() {
+ void SpaInfo::LoadAvatarAwards() {
+   auto section =
+       GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXgaa);
+-  if (!section) {
++  if (!section || section->data.size() < sizeof(XdbfSectionHeaderEx)) {
+     return;
+   }
+ 
+@@ -120,7 +141,10 @@ void SpaInfo::LoadAvatarAwards() {
+   auto awards = reinterpret_cast<const AvatarAwardTableEntry*>(
+       section->data.data() + sizeof(XdbfSectionHeaderEx));
+ 
+-  for (uint32_t i = 0; i < section_header->count; i++) {
++  const size_t awards_count = std::min<size_t>(
++      section_header->count, RoomFor(section, sizeof(XdbfSectionHeaderEx),
++                                     sizeof(AvatarAwardTableEntry)));
++  for (size_t i = 0; i < awards_count; i++) {
+     avatar_awards_.push_back(&awards[i]);
+   }
+ }
+@@ -129,7 +153,8 @@ void SpaInfo::LoadProperties() {
    auto property_table =
        GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXprp);
  
@@ -1140,7 +1148,7 @@ index dbf41b115c..2fb55bb3fa 100644
      return;
    }
  
-@@ -118,11 +140,13 @@ void SpaInfo::LoadProperties() {
+@@ -139,11 +164,13 @@ void SpaInfo::LoadProperties() {
    assert_true(xprp_head->version == 1);
  
    const uint8_t* ptr = property_table->data.data() + sizeof(XdbfSectionHeader);
@@ -1157,7 +1165,7 @@ index dbf41b115c..2fb55bb3fa 100644
      auto entry = reinterpret_cast<const XdbfPropertyTableEntry*>(ptr);
      ptr += sizeof(XdbfPropertyTableEntry);
      properties_.push_back(entry);
-@@ -132,7 +156,8 @@ void SpaInfo::LoadProperties() {
+@@ -153,7 +180,8 @@ void SpaInfo::LoadProperties() {
  void SpaInfo::LoadContexts() {
    auto contexts_table =
        GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXctx);
@@ -1167,7 +1175,7 @@ index dbf41b115c..2fb55bb3fa 100644
      return;
    }
  
-@@ -142,17 +167,59 @@ void SpaInfo::LoadContexts() {
+@@ -163,17 +191,59 @@ void SpaInfo::LoadContexts() {
    assert_true(xcxt_head->version == 1);
  
    const uint8_t* ptr = contexts_table->data.data() + sizeof(XdbfSectionHeader);
@@ -1230,7 +1238,7 @@ index dbf41b115c..2fb55bb3fa 100644
  void SpaInfo::LoadStatsViews() {
    auto stats_metadata =
        GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXvc2);
-@@ -160,98 +227,65 @@ void SpaInfo::LoadStatsViews() {
+@@ -181,98 +251,65 @@ void SpaInfo::LoadStatsViews() {
      return;
    }
  
@@ -1368,7 +1376,7 @@ index dbf41b115c..2fb55bb3fa 100644
      stats_views_.push_back(view_table);
    }
  }
-@@ -263,71 +297,22 @@ void SpaInfo::LoadPresenceModes() {
+@@ -284,71 +321,22 @@ void SpaInfo::LoadPresenceModes() {
      return;
    }
  
@@ -1451,7 +1459,7 @@ index dbf41b115c..2fb55bb3fa 100644
      presence_.presence_modes.push_back(property_bag);
    }
  }
-@@ -339,32 +324,14 @@ void SpaInfo::LoadMatchmaking() {
+@@ -360,32 +348,14 @@ void SpaInfo::LoadMatchmaking() {
      return;
    }
  
@@ -1491,7 +1499,7 @@ index dbf41b115c..2fb55bb3fa 100644
  }
  
  const uint8_t* SpaInfo::ReadXLast(uint32_t& compressed_size,
-@@ -375,24 +342,25 @@ const uint8_t* SpaInfo::ReadXLast(uint32_t& compressed_size,
+@@ -396,24 +366,25 @@ const uint8_t* SpaInfo::ReadXLast(uint32_t& compressed_size,
      return nullptr;
    }
  
@@ -1534,7 +1542,7 @@ index dbf41b115c..2fb55bb3fa 100644
  }
  
  XLanguage SpaInfo::GetExistingLanguage(XLanguage language_to_check) const {
-@@ -409,7 +377,7 @@ std::span<const uint8_t> SpaInfo::title_icon() const {
+@@ -430,7 +401,7 @@ std::span<const uint8_t> SpaInfo::title_icon() const {
  XLanguage SpaInfo::default_language() const {
    auto block =
        GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXstc);
@@ -1543,7 +1551,7 @@ index dbf41b115c..2fb55bb3fa 100644
      return XLanguage::kEnglish;
    }
  
-@@ -453,7 +421,8 @@ std::string SpaInfo::title_name(XLanguage language) const {
+@@ -474,7 +445,8 @@ std::string SpaInfo::title_name(XLanguage language) const {
  void SpaInfo::LoadTitleInformation() {
    auto section =
        GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXthd);
@@ -1554,10 +1562,10 @@ index dbf41b115c..2fb55bb3fa 100644
    }
  
 diff --git a/src/xenia/kernel/xam/xdbf/spa_info.h b/src/xenia/kernel/xam/xdbf/spa_info.h
-index 2873db2031..74a848c4a9 100644
+index 122943d270..0ba6297b34 100644
 --- a/src/xenia/kernel/xam/xdbf/spa_info.h
 +++ b/src/xenia/kernel/xam/xdbf/spa_info.h
-@@ -327,7 +327,7 @@ class SpaInfo : public XdbfFile {
+@@ -345,7 +345,7 @@ class SpaInfo : public XdbfFile {
    // Base info. There should be comparator between different SpaInfos and entry
    // with newer data should replace old one. Such situation can happen when game
    // adds achievements and so on with DLC.
@@ -1703,10 +1711,10 @@ index ff5f8c33ac..b03fd24f0f 100644
  
  Entry* XdbfFile::GetEntry(uint16_t section, uint64_t id) {
 diff --git a/src/xenia/kernel/xam/xdbf/xdbf_io.h b/src/xenia/kernel/xam/xdbf/xdbf_io.h
-index 9a4b2ee2e2..2eb0f9ebe0 100644
+index 26c1a4b37f..75170e50ed 100644
 --- a/src/xenia/kernel/xam/xdbf/xdbf_io.h
 +++ b/src/xenia/kernel/xam/xdbf/xdbf_io.h
-@@ -187,8 +187,9 @@ class XdbfFile {
+@@ -190,8 +190,9 @@ class XdbfFile {
  
   private:
    bool LoadHeader(const XdbfHeader* header);
@@ -2262,7 +2270,7 @@ index 661343aa1f..5c2a4b96a1 100644
  }  // namespace vfs
  }  // namespace xe
 diff --git a/src/xenia/vfs/virtual_file_system.cc b/src/xenia/vfs/virtual_file_system.cc
-index 605fe24151..7983dfa8f0 100644
+index 8f50d4a28a..b0091f877f 100644
 --- a/src/xenia/vfs/virtual_file_system.cc
 +++ b/src/xenia/vfs/virtual_file_system.cc
 @@ -510,6 +510,11 @@ X_STATUS VirtualFileSystem::ExtractContentFile(

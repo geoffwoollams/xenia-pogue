@@ -49,6 +49,10 @@ void GpdInfo::AddImage(uint32_t id, std::span<const uint8_t> image_data) {
     return;
   }
 
+  UpsertImage(id, image_data);
+}
+
+void GpdInfo::UpsertImage(uint32_t id, std::span<const uint8_t> image_data) {
   Entry new_entry(id, static_cast<uint16_t>(GpdSection::kImage),
                   static_cast<uint32_t>(image_data.size()));
 
@@ -302,8 +306,8 @@ void GpdInfo::ResizeEntryTable() {
   }
 
   if (header_.free_used >= header_.free_count) {
-    header_.free_used =
-        xe::round_up(header_.free_used + 1, base_entry_count, true);
+    header_.free_count =
+        xe::round_up(header_.free_count + 1, base_entry_count, true);
   }
 }
 

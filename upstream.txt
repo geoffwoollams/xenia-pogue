@@ -2,12 +2,14 @@
 # and the commit. Under each is what was left out of it, in .gitignore's way of writing: what isn't built, and what nobody
 # may pass on. .git* is left out of all of them, as those files would steer this repository's git.
 # scripts/update-source.sh writes the folder from this file, and the commits here.
-xenia-edge https://github.com/has207/xenia-edge.git 06f3bc3f4d6bd83c354eef93d6150821ca834a21
+xenia-edge https://github.com/has207/xenia-edge.git f9ee735b99e6d6b7ed50d7b5e9b06c53a0d7da95
     # Microsoft's, or like it: the dashboard's patch, which holds a script of theirs, and fonts that stand in for the console's
     /assets/patches/
     /assets/system_font/
     # (src/pe_image.h is ours in its place)
     /src/xenia/base/pe_image.h
+    # the console's avatar skeletons, as tables (src/avatar_skeleton.cc is ours in its place, and there are no avatars)
+    /src/xenia/kernel/xam/avatar_skeleton.cc
     # its logo, in place of which is ours, and pictures and lists for its own interface
     /assets/icon/
     /assets/icons/
@@ -45,7 +47,7 @@ xenia-edge https://github.com/has207/xenia-edge.git 06f3bc3f4d6bd83c354eef93d615
     /src/xenia/ui/metal/
     /third_party/binutils/
     /third_party/clang-format/
-xenia-edge/third_party/SDL3 https://github.com/libsdl-org/SDL.git d9d5536704d585616d4db3c8ba3c4ff6fc2757e1
+xenia-edge/third_party/SDL3 https://github.com/libsdl-org/SDL.git 4efb4a0d95e8187a77f2574d197e6843e483c5bf
     /*.md
     !/README.md
     !/CREDITS.md
@@ -142,7 +144,7 @@ xenia-edge/third_party/imgui https://github.com/ocornut/imgui.git c1aaac65e896a4
     /docs/
     /examples/
     /misc/
-xenia-edge/third_party/mbedtls https://github.com/Mbed-TLS/mbedtls.git 068ff080b369adfac81509f9b57b2afabaf82dc5
+xenia-edge/third_party/mbedtls https://github.com/Mbed-TLS/mbedtls.git 82e69999f91126589a28b70dd75b69fbcabe2711
     /ChangeLog*
     /docs/
     /doxygen/

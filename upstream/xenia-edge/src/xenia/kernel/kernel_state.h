@@ -42,6 +42,7 @@ class Processor;
 }  // namespace cpu
 namespace kernel {
 class SystemManagementController;
+class UsbCamera;
 class UsbMicrophone;
 class VoiceHeadset;
 namespace xam {
@@ -216,6 +217,8 @@ class KernelState {
 
   UsbMicrophone* usb_microphone() const { return usb_microphone_.get(); }
 
+  UsbCamera* usb_camera() const { return usb_camera_.get(); }
+
   VoiceHeadset* voice_headset() const { return voice_headset_.get(); }
 
   xam::AchievementManager* achievement_manager() const;
@@ -356,6 +359,8 @@ class KernelState {
   void CompleteOverlappedImmediateEx(uint32_t overlapped_ptr, X_RESULT result,
                                      uint32_t extended_error, uint32_t length);
 
+  // Runs |function| on the dispatch thread.
+  void RunDeferred(std::function<void()> function);
   void CompleteOverlappedDeferred(
       std::function<void()> completion_callback, uint32_t overlapped_ptr,
       X_RESULT result, std::function<void()> pre_callback = nullptr,
@@ -469,6 +474,7 @@ class KernelState {
   std::unique_ptr<XConfig> xconfig_;
   std::unique_ptr<NUIController> nui_;
   std::unique_ptr<UsbMicrophone> usb_microphone_;
+  std::unique_ptr<UsbCamera> usb_camera_;
   std::unique_ptr<VoiceHeadset> voice_headset_;
 
   KernelVersion kernel_version_;

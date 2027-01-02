@@ -1,8 +1,8 @@
 diff --git a/src/xenia/kernel/xam/content_manager.cc b/src/xenia/kernel/xam/content_manager.cc
-index 5ce904c071..00c510c325 100644
+index e63d2cda4f..5dea89ff8e 100644
 --- a/src/xenia/kernel/xam/content_manager.cc
 +++ b/src/xenia/kernel/xam/content_manager.cc
-@@ -54,8 +54,9 @@ ContentPackage::ContentPackage(KernelState* kernel_state,
+@@ -55,8 +55,9 @@ ContentPackage::ContentPackage(KernelState* kernel_state,
  ContentPackage::ContentPackage(KernelState* kernel_state,
                                 const std::string_view root_name,
                                 const XCONTENT_AGGREGATE_DATA& data,
@@ -14,7 +14,7 @@ index 5ce904c071..00c510c325 100644
    // A host path also mounts an extracted package directory, writable only
    // where the entry is.
    if (auto host_entry = dynamic_cast<vfs::HostPathEntry*>(package_entry)) {
-@@ -418,6 +419,38 @@ static std::u16string PackageDisplayName(
+@@ -419,6 +420,38 @@ static std::u16string PackageDisplayName(
    return name.empty() ? file_name : name;
  }
  
@@ -53,7 +53,7 @@ index 5ce904c071..00c510c325 100644
  std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
      const uint32_t device_id, const uint64_t xuid, const uint32_t title_id,
      const XContentType content_type) const {
-@@ -473,6 +506,36 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
+@@ -474,6 +507,36 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
        content_data.xuid = xuid;
        result.emplace_back(std::move(content_data));
      }
@@ -90,7 +90,7 @@ index 5ce904c071..00c510c325 100644
    }
    return result;
  }
-@@ -528,12 +591,23 @@ std::vector<uint64_t> ContentManager::ListContentXuids() const {
+@@ -529,12 +592,23 @@ std::vector<uint64_t> ContentManager::ListContentXuids() const {
        result.push_back(xe::string_util::from_string<uint64_t>(name, true));
      }
    }
@@ -115,7 +115,7 @@ index 5ce904c071..00c510c325 100644
  }
  
  std::vector<XContentType> ContentManager::ListContentTypes(
-@@ -543,6 +617,13 @@ std::vector<XContentType> ContentManager::ListContentTypes(
+@@ -544,6 +618,13 @@ std::vector<XContentType> ContentManager::ListContentTypes(
    for (const uint32_t type : ListHexFolders(device_id, xuid, title_id)) {
      result.push_back(static_cast<XContentType>(type));
    }
@@ -129,7 +129,7 @@ index 5ce904c071..00c510c325 100644
    return result;
  }
  
-@@ -608,13 +689,15 @@ std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
+@@ -609,13 +690,15 @@ std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
      const XCONTENT_AGGREGATE_DATA& data, const uint32_t disc_number) {
    std::filesystem::path package_path;
    bool library = false;
@@ -147,7 +147,7 @@ index 5ce904c071..00c510c325 100644
        !vfs::XContentContainerDevice::IsContainerFile(package_path)) {
      return nullptr;
    }
-@@ -624,8 +707,12 @@ std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
+@@ -625,8 +708,12 @@ std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
    const std::string root_path =
        disc_number != -1 ? fmt::format("disc{:03}", disc_number) : "";
  
@@ -162,7 +162,7 @@ index 5ce904c071..00c510c325 100644
    if (!package->is_mounted()) {
      return nullptr;
    }
-@@ -744,6 +831,9 @@ X_RESULT ContentManager::CreatePackage(const uint64_t xuid,
+@@ -745,6 +832,9 @@ X_RESULT ContentManager::CreatePackage(const uint64_t xuid,
    if (FindLibraryTitle(kernel_state_->emulator(), data)) {
      return X_ERROR_ACCESS_DENIED;
    }
@@ -172,7 +172,7 @@ index 5ce904c071..00c510c325 100644
  
    std::filesystem::path package_path;
    if (const X_RESULT result = ResolvePackagePath(xuid, data, package_path)) {
-@@ -944,7 +1034,10 @@ X_RESULT ContentManager::GetContentThumbnail(
+@@ -986,7 +1076,10 @@ X_RESULT ContentManager::GetContentThumbnail(
    auto global_lock = global_critical_region_.Acquire();
  
    std::filesystem::path package_path;
@@ -184,7 +184,7 @@ index 5ce904c071..00c510c325 100644
      return result;
    }
    auto thumb_path = package_path / vfs::kPackageThumbnailFileName;
-@@ -963,8 +1056,10 @@ X_RESULT ContentManager::GetContentThumbnail(
+@@ -1005,8 +1098,10 @@ X_RESULT ContentManager::GetContentThumbnail(
    }
  
    // Upstream canary moves the thumbnail into the header file.
@@ -197,7 +197,7 @@ index 5ce904c071..00c510c325 100644
    if (!header || !header->content_header.is_magic_valid()) {
      return X_ERROR_FILE_NOT_FOUND;
    }
-@@ -1051,7 +1146,8 @@ std::filesystem::path ContentManager::IndieGamePackagePath(
+@@ -1093,7 +1188,8 @@ std::filesystem::path ContentManager::IndieGamePackagePath(
  X_RESULT ContentManager::ResolveReadPath(const uint64_t xuid,
                                           const XCONTENT_AGGREGATE_DATA& data,
                                           std::filesystem::path& path,
@@ -207,7 +207,7 @@ index 5ce904c071..00c510c325 100644
    auto title = FindLibraryTitle(kernel_state_->emulator(), data);
    if (library) {
      *library = title.has_value();
-@@ -1060,7 +1156,20 @@ X_RESULT ContentManager::ResolveReadPath(const uint64_t xuid,
+@@ -1102,7 +1198,20 @@ X_RESULT ContentManager::ResolveReadPath(const uint64_t xuid,
      path = std::move(title->path);
      return X_ERROR_SUCCESS;
    }
@@ -229,7 +229,7 @@ index 5ce904c071..00c510c325 100644
  }
  
  // The header of content without one of its own to take the metadata from.
-@@ -1094,10 +1203,11 @@ X_RESULT ContentManager::GetContentMetadata(const uint64_t xuid,
+@@ -1136,10 +1245,11 @@ X_RESULT ContentManager::GetContentMetadata(const uint64_t xuid,
    auto global_lock = global_critical_region_.Acquire();
    const auto title = FindLibraryTitle(kernel_state_->emulator(), data);
    std::filesystem::path package_path;
@@ -243,7 +243,7 @@ index 5ce904c071..00c510c325 100644
      return result;
    }
    std::error_code ec;
-@@ -1108,7 +1218,9 @@ X_RESULT ContentManager::GetContentMetadata(const uint64_t xuid,
+@@ -1150,7 +1260,9 @@ X_RESULT ContentManager::GetContentMetadata(const uint64_t xuid,
    // the header file, which a game library release has none of.
    const bool extracted = std::filesystem::is_directory(package_path, ec);
    std::unique_ptr<vfs::XContentContainerHeader> header;
@@ -254,7 +254,7 @@ index 5ce904c071..00c510c325 100644
      header = vfs::XContentContainerDevice::ReadContainerHeader(
          extracted ? PackageHeaderPath(package_path) : package_path);
    }
-@@ -1200,9 +1312,18 @@ X_RESULT ContentManager::GetContentAttributes(
+@@ -1242,9 +1354,18 @@ X_RESULT ContentManager::GetContentAttributes(
        attributes->size = entry->size();
        return X_ERROR_SUCCESS;
      }
@@ -275,7 +275,7 @@ index 5ce904c071..00c510c325 100644
    // Without the lock, which a large extracted package would hold for long.
    const auto info = xe::filesystem::GetInfo(package_path);
 diff --git a/src/xenia/kernel/xam/content_manager.h b/src/xenia/kernel/xam/content_manager.h
-index 153693a68f..cb53cae136 100644
+index a397748032..6bdb3656da 100644
 --- a/src/xenia/kernel/xam/content_manager.h
 +++ b/src/xenia/kernel/xam/content_manager.h
 @@ -30,6 +30,7 @@ class KernelState;
@@ -318,7 +318,7 @@ index 153693a68f..cb53cae136 100644
    std::vector<XCONTENT_AGGREGATE_DATA> ListContent(
        const uint32_t device_id, const uint64_t xuid, const uint32_t title_id,
        const XContentType content_type) const;
-@@ -375,7 +392,10 @@ class ContentManager {
+@@ -383,7 +400,10 @@ class ContentManager {
    X_RESULT ResolveReadPath(const uint64_t xuid,
                             const XCONTENT_AGGREGATE_DATA& data,
                             std::filesystem::path& path,
@@ -330,7 +330,7 @@ index 153693a68f..cb53cae136 100644
    std::string ResolveDiscPackageRoot(const uint64_t xuid, uint32_t title_id,
                                       const XContentType content_type) const;
    vfs::Entry* ResolveDiscPackage(const XCONTENT_AGGREGATE_DATA& data) const;
-@@ -396,6 +416,7 @@ class ContentManager {
+@@ -404,6 +424,7 @@ class ContentManager {
  
    KernelState* kernel_state_;
    std::filesystem::path root_path_;

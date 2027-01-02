@@ -1,5 +1,5 @@
 diff --git a/src/xenia/gpu/edram_transfer_shader.cc b/src/xenia/gpu/edram_transfer_shader.cc
-index 807e4391d4..1a89dfc336 100644
+index faa9937a82..4b695f04f7 100644
 --- a/src/xenia/gpu/edram_transfer_shader.cc
 +++ b/src/xenia/gpu/edram_transfer_shader.cc
 @@ -275,6 +275,15 @@ std::vector<uint32_t> BuildEdramTransferShaderSpirv(
@@ -18,7 +18,7 @@ index 807e4391d4..1a89dfc336 100644
      default:
        break;
    }
-@@ -1887,7 +1896,13 @@ std::vector<uint32_t> BuildEdramTransferShaderSpirv(
+@@ -1890,7 +1899,13 @@ std::vector<uint32_t> BuildEdramTransferShaderSpirv(
          }
        } break;
        case EdramTransferOutput::kStencilBit: {
@@ -34,19 +34,22 @@ index 807e4391d4..1a89dfc336 100644
            assert_true(push_constants_member_stencil_mask != UINT32_MAX);
            id_vector_temp.clear();
 diff --git a/src/xenia/gpu/edram_transfer_shader.h b/src/xenia/gpu/edram_transfer_shader.h
-index 770febcbe2..1ff1011fc1 100644
+index 21e370505e..63c5c7770f 100644
 --- a/src/xenia/gpu/edram_transfer_shader.h
 +++ b/src/xenia/gpu/edram_transfer_shader.h
-@@ -178,6 +178,9 @@ union EdramTransferShaderKey {
-     // size and conversion between the scale spaces.
-     uint32_t dest_scale_native : 1;
-     uint32_t source_scale_native : 1;
+@@ -166,7 +166,11 @@ union EdramTransferShaderKey {
+   uint32_t key;
+   struct {
+     xenos::MsaaSamples dest_msaa_samples : xenos::kMsaaSamplesBits;
+-    uint32_t dest_color_rt_index : xenos::kColorRenderTargetIndexBits;
++    // The color output is always at location 0, which leaves a bit of it.
++    uint32_t dest_color_rt_index : xenos::kColorRenderTargetIndexBits - 1;
 +    // In the stencil bit modes, write the whole stencil to an integer color
 +    // output, for copying it, instead of discarding by one bit.
 +    uint32_t stencil_as_color : 1;
- 
-     // Last bits because this affects the pipeline layout - after sorting,
-     // only change it as fewer times as possible. Depth buffers have an
+     uint32_t dest_resource_format : xenos::kRenderTargetFormatBits;
+     xenos::MsaaSamples source_msaa_samples : xenos::kMsaaSamplesBits;
+     // Always 1x when the host depth is a copy from a buffer rather than an
 diff --git a/src/xenia/gpu/gpu_flags.cc b/src/xenia/gpu/gpu_flags.cc
 index 363e6f17e9..86ae999e66 100644
 --- a/src/xenia/gpu/gpu_flags.cc
@@ -66,10 +69,10 @@ index 363e6f17e9..86ae999e66 100644
              "Skip stencil bit discard in render target transfer pipelines. "
              "May improve performance on some GPUs.",
 diff --git a/src/xenia/gpu/gpu_flags.h b/src/xenia/gpu/gpu_flags.h
-index cfa6eae861..a6973ef4be 100644
+index 2b15102fda..727ab99234 100644
 --- a/src/xenia/gpu/gpu_flags.h
 +++ b/src/xenia/gpu/gpu_flags.h
-@@ -65,6 +65,7 @@ DECLARE_bool(gpu_debug_markers);
+@@ -68,6 +68,7 @@ DECLARE_bool(gpu_debug_markers);
  // Result is cached after first call for efficiency.
  bool IsGpuDebugMarkersEnabled();
  
@@ -78,7 +81,7 @@ index cfa6eae861..a6973ef4be 100644
  
  DECLARE_bool(submit_on_primary_buffer_end);
 diff --git a/src/xenia/gpu/vulkan/vulkan_render_target_cache.cc b/src/xenia/gpu/vulkan/vulkan_render_target_cache.cc
-index 205f99e03e..882388c3ab 100644
+index 2f570e311a..bf1852bdfd 100644
 --- a/src/xenia/gpu/vulkan/vulkan_render_target_cache.cc
 +++ b/src/xenia/gpu/vulkan/vulkan_render_target_cache.cc
 @@ -300,6 +300,33 @@ bool VulkanRenderTargetCache::Initialize() {
@@ -147,20 +150,16 @@ index 205f99e03e..882388c3ab 100644
    if (transfer_vertex_buffer_pool_) {
      transfer_vertex_buffer_pool_->Reclaim(completed_submission);
    }
-@@ -3071,6 +3116,12 @@ VulkanRenderTargetCache::GetHostRenderTargetsFramebuffer(
-     key.color_3_base_tiles =
-         depth_and_color_render_targets[4]->key().base_tiles;
-   }
-+  for (uint32_t i = 0; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
-+    if (render_pass_key.depth_and_color_used & (uint32_t(1) << i)) {
+@@ -3095,6 +3140,8 @@ VulkanRenderTargetCache::GetHostRenderTargetsFramebuffer(
+   for (uint32_t i = 0; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
+     if (render_pass_key.depth_and_color_used & (uint32_t(1) << i)) {
+       key.strip_merged |= depth_and_color_render_targets[i]->key().strip_merged;
 +      key.next_periods |=
 +          uint32_t(depth_and_color_render_targets[i]->key().next_period) << i;
-+    }
-+  }
+     }
+   }
    auto it = framebuffers_.find(key);
-   if (it != framebuffers_.end()) {
-     return &it->second;
-@@ -3281,6 +3332,10 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
+@@ -3307,6 +3354,10 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
    const EdramTransferModeInfo& mode =
        kEdramTransferModes[size_t(key.shader_key.mode)];
  
@@ -171,7 +170,7 @@ index 205f99e03e..882388c3ab 100644
    uint32_t dest_sample_count = uint32_t(1)
                                 << uint32_t(key.shader_key.dest_msaa_samples);
    bool dest_is_masked_sample =
-@@ -3420,7 +3475,8 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
+@@ -3446,7 +3497,8 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
    }
    if ((mode.output == EdramTransferOutput::kDepth &&
         vulkan_device->extensions().ext_EXT_shader_stencil_export) ||
@@ -181,7 +180,7 @@ index 205f99e03e..882388c3ab 100644
      depth_stencil_state.stencilTestEnable = VK_TRUE;
      depth_stencil_state.front.failOp = VK_STENCIL_OP_KEEP;
      depth_stencil_state.front.passOp = VK_STENCIL_OP_REPLACE;
-@@ -3452,6 +3508,10 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
+@@ -3478,6 +3530,10 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
          VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
          VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
    }
@@ -192,7 +191,7 @@ index 205f99e03e..882388c3ab 100644
  
    std::array<VkDynamicState, 3> dynamic_states;
    VkPipelineDynamicStateCreateInfo dynamic_state;
-@@ -3462,7 +3522,8 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
+@@ -3488,7 +3544,8 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
    dynamic_state.pDynamicStates = dynamic_states.data();
    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_VIEWPORT;
    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_SCISSOR;
@@ -202,7 +201,7 @@ index 205f99e03e..882388c3ab 100644
      dynamic_states[dynamic_state.dynamicStateCount++] =
          VK_DYNAMIC_STATE_STENCIL_WRITE_MASK;
    }
-@@ -3479,7 +3540,12 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
+@@ -3505,7 +3562,12 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
      pipeline_rendering_create_info.viewMask = 0;
  
      // Transfers target a single attachment - either depth or color.
@@ -216,7 +215,7 @@ index 205f99e03e..882388c3ab 100644
        // Depth attachment.
        depth_attachment_format =
            GetDepthVulkanFormat(key.render_pass_key.depth_format);
-@@ -3570,6 +3636,146 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
+@@ -3596,6 +3658,148 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
    return transfer_pipelines_.emplace(key, pipelines).first->second.data();
  }
  
@@ -303,9 +302,10 @@ index 205f99e03e..882388c3ab 100644
 +}
 +
 +bool VulkanRenderTargetCache::CanCopyTransferredStencil(
-+    RenderTargetKey dest_rt_key, const VkExtent2D& extent,
++    const VulkanRenderTarget& dest, const VkExtent2D& extent,
 +    const std::vector<Transfer>& transfers,
 +    const Transfer::Rectangle* cutout) {
++  const RenderTargetKey dest_rt_key = dest.key();
 +  // On Nvidia (seen with driver 620.73.04), a copy of less than 8192 samples
 +  // from R8_UINT to the stencil of a multisampled D32_SFLOAT_S8_UINT image
 +  // takes the offset and the size in samples rather than in pixels, writing to
@@ -321,8 +321,9 @@ index 205f99e03e..882388c3ab 100644
 +  uint32_t scale_y = GetKeyScaleY(dest_rt_key);
 +  stencil_transfer_copy_regions_.clear();
 +  for (const Transfer& transfer : transfers) {
-+    if (transfer.source_contents.HasStencilClearValue()) {
-+      // Cleared rather than drawn.
++    if (transfer.source_contents.HasStencilClearValue() ||
++        GetDepthImageCopies(dest, transfer, nullptr, nullptr)) {
++      // Cleared, or copied along with the depth, rather than drawn.
 +      continue;
 +    }
 +    Transfer::Rectangle rectangles[Transfer::kMaxRectanglesWithCutout];
@@ -363,18 +364,20 @@ index 205f99e03e..882388c3ab 100644
  VkClearAttachment VulkanRenderTargetCache::GetClearAttachment(
      RenderTargetKey key, uint64_t clear_value) {
    VkClearAttachment attachment;
-@@ -4009,6 +4215,19 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -4198,6 +4402,21 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
        bool need_stencil_bit_draws =
            dest_rt_key.is_depth &&
            !vulkan_device->extensions().ext_EXT_shader_stencil_export;
 +      const StencilTransferImage* stencil_transfer_image = nullptr;
 +      if (need_stencil_bit_draws && stencil_transfer_via_copy_ &&
 +          std::any_of(current_transfers.cbegin(), current_transfers.cend(),
-+                      [](const Transfer& transfer) {
-+                        return !transfer.source_contents.HasStencilClearValue();
++                      [&](const Transfer& transfer) {
++                        return !transfer.source_contents.HasStencilClearValue() &&
++                               !is_copied(dest_rt, transfer);
 +                      }) &&
 +          CanCopyTransferredStencil(
-+              dest_rt_key, transfer_framebuffer->host_extent, current_transfers,
++              dest_vulkan_rt, transfer_framebuffer->host_extent,
++              current_transfers,
 +              resolve_clear_rectangle)) {
 +        // Drawing the bits if there's no memory for the image.
 +        stencil_transfer_image = GetStencilTransferImage(
@@ -383,7 +386,7 @@ index 205f99e03e..882388c3ab 100644
        current_transfer_invocations_.clear();
        current_transfer_invocations_.reserve(
            current_transfers.size() << uint32_t(need_stencil_bit_draws));
-@@ -4076,6 +4295,8 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -4270,6 +4489,8 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
              new_transfer_shader_key.mode =
                  source_rt_key.is_depth ? EdramTransferMode::kDepthToStencilBit
                                         : EdramTransferMode::kColorToStencilBit;
@@ -392,7 +395,7 @@ index 205f99e03e..882388c3ab 100644
            } else {
              if (dest_rt_key.is_depth) {
                if (host_depth_source_vulkan_rt) {
-@@ -4111,6 +4332,16 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -4305,6 +4526,16 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
        }
        std::sort(current_transfer_invocations_.begin(),
                  current_transfer_invocations_.end());
@@ -409,7 +412,7 @@ index 205f99e03e..882388c3ab 100644
  
        for (auto it = current_transfer_invocations_.cbegin();
             it != current_transfer_invocations_.cend(); ++it) {
-@@ -4140,87 +4371,118 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -4334,13 +4565,32 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
  
        // Perform the transfers for the render target.
  
@@ -445,7 +448,8 @@ index 205f99e03e..882388c3ab 100644
 +      constexpr uint64_t kClearDepthOnly = uint64_t(1) << 33;
        auto get_transfer_clear = [&](const Transfer& transfer) -> uint64_t {
          const EdramContents& contents = transfer.source_contents;
-         if (contents.IsCleared()) {
+         if (is_copied(dest_rt, transfer)) {
+@@ -4350,74 +4600,86 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
            return (uint64_t(1) << 32) | contents.value;
          }
          if (need_stencil_bit_draws) {
@@ -593,7 +597,7 @@ index 205f99e03e..882388c3ab 100644
        }
  
        // Prefer power of two viewports for exact division by simply biasing the
-@@ -4293,6 +4555,42 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -4490,6 +4752,42 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
              (transfer_pipeline_layout_info.used_push_constant_dwords &
               kEdramTransferUsedPushConstantDwordStencilMaskBit) != 0;
  
@@ -636,7 +640,7 @@ index 205f99e03e..882388c3ab 100644
          uint32_t transfer_vertex_count = 6 * transfer_rectangle_count;
          VkBuffer transfer_vertex_buffer;
          VkDeviceSize transfer_vertex_buffer_offset;
-@@ -4536,9 +4834,10 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -4743,9 +5041,10 @@ bool VulkanRenderTargetCache::PerformTransfersAndResolveClears(
              command_processor_.BindExternalGraphicsPipeline(
                  transfer_pipelines[j]);
            }
@@ -651,20 +655,20 @@ index 205f99e03e..882388c3ab 100644
                command_buffer.CmdVkPushConstants(
                    transfer_pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT,
 diff --git a/src/xenia/gpu/vulkan/vulkan_render_target_cache.h b/src/xenia/gpu/vulkan/vulkan_render_target_cache.h
-index dd4b4c23f5..5a7a287cdf 100644
+index 4f4b24eb1a..6fa0507c2f 100644
 --- a/src/xenia/gpu/vulkan/vulkan_render_target_cache.h
 +++ b/src/xenia/gpu/vulkan/vulkan_render_target_cache.h
-@@ -572,6 +572,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
-     uint32_t color_3_base_tiles : xenos::kEdramBaseTilesBits;  // 90
+@@ -582,6 +582,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
      // IsScaleNativeForPitch, which a learned class changes for a pitch.
      uint32_t scale_native : 1;  // 91
+     uint32_t strip_merged : 1;  // 92
 +    // RenderTargetKey::next_period of depth (bit 0) and color (bits 1 to 4),
 +    // render targets in different periods have the same base.
-+    uint32_t next_periods : 1 + xenos::kMaxColorRenderTargets;  // 96
++    uint32_t next_periods : 1 + xenos::kMaxColorRenderTargets;  // 97
  
      // Including all the padding, for a stable hash.
      FramebufferKey() { Reset(); }
-@@ -770,6 +773,36 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
+@@ -790,6 +793,36 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    bool depth_float24_conversion_supported_ = false;
  
    bool msaa_2x_attachments_supported_ = false;
@@ -687,7 +691,7 @@ index dd4b4c23f5..5a7a287cdf 100644
 +  // Gathers the regions to copy the stencil transferred by all the transfers to
 +  // the render target in stencil_transfer_copy_regions_. If false is returned,
 +  // its bits must be drawn.
-+  bool CanCopyTransferredStencil(RenderTargetKey dest_rt_key,
++  bool CanCopyTransferredStencil(const VulkanRenderTarget& dest,
 +                                 const VkExtent2D& extent,
 +                                 const std::vector<Transfer>& transfers,
 +                                 const Transfer::Rectangle* cutout);

@@ -40,11 +40,11 @@
 #include "xenia/hid/input_driver.h"
 #include "xenia/hid/input_system.h"
 #include "xenia/kernel/guest_scheduler.h"
+#include "xenia/kernel/host_devices.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/smc.h"
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
-#include "xenia/kernel/voice_devices.h"
 #include "xenia/kernel/xam/achievement_manager.h"
 #include "xenia/kernel/xam/content_manager.h"
 #include "xenia/kernel/xam/indie_game.h"
@@ -119,6 +119,11 @@ DEFINE_CVar(launch_xbox_disc, "",
 
 DEFINE_CVar(launch_package, "",
             "Package on the disc that a title restart request runs from. "
+            "Used internally for title-to-title launches.",
+            "General", true, std::string);
+
+DEFINE_CVar(launch_back_uri, "",
+            "URI that a title restart request goes back to when it exits. "
             "Used internally for title-to-title launches.",
             "General", true, std::string);
 
@@ -214,7 +219,7 @@ Emulator::Emulator(const std::filesystem::path& command_line,
       audio_media_player_(),
       graphics_system_(),
       input_system_(),
-      voice_devices_(std::make_unique<kernel::VoiceDevices>(this)),
+      host_devices_(std::make_unique<kernel::HostDevices>(this)),
       export_resolver_(),
       file_system_(),
       kernel_state_(),
@@ -282,7 +287,7 @@ void Emulator::Shutdown() {
   // Keep input_system_ alive across relaunch — it's bound to the persistent
   // window and SDL requires init/quit on the same thread.
   if (!relaunching_) {
-    voice_devices_.reset();
+    host_devices_.reset();
     input_system_.reset();
   }
   graphics_system_.reset();
@@ -1614,8 +1619,7 @@ X_STATUS Emulator::InstallContentPackage(
 void Emulator::RelaunchTitle(const std::string& host_path,
                              const std::string& launch_module,
                              uint32_t launch_flags,
-                             std::vector<uint8_t> launch_data,
-                             bool keep_xbox_game,
+                             std::vector<uint8_t> launch_data, bool from_title,
                              const std::string& package_path) {
   // Each UI launch and guest launch request relaunches on its own thread, so a
   // burst of them queues here. One a newer request replaced while it waited is
@@ -1684,8 +1688,9 @@ void Emulator::RelaunchTitle(const std::string& host_path,
 
   Shutdown();
   // After Shutdown() closes the title, which reads the game while it's open.
-  if (!keep_xbox_game) {
+  if (!from_title) {
     EjectXboxGame();
+    set_back_uri({});
   }
   SetupAgain();
   if (const X_STATUS result = SetupSubsystems(); XFAILED(result)) {
@@ -1783,8 +1788,9 @@ void Emulator::ResetTitle() {
   }
 
   Shutdown();
-  // Nothing is left in the drive for the next launch.
+  // Nothing is left for the next launch.
   EjectXboxGame();
+  set_back_uri({});
   SetupAgain();
 
   relaunching_ = false;

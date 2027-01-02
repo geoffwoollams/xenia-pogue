@@ -21,7 +21,7 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/platform.h"
-#include "xenia/kernel/voice_devices.h"
+#include "xenia/kernel/host_devices.h"
 #include "xenia/net/host_interfaces.h"
 
 #include "xenia/xbox.h"
@@ -274,8 +274,9 @@ inline const std::string& AutoInterfaceDisplayName() {
   return display_name;
 }
 
-// What cvars that select a host audio device show for none.
+// What cvars that select a host audio device show for none and for the default.
 inline constexpr char kNoDeviceDisplayName[] = "None";
+inline constexpr char kDefaultDeviceDisplayName[] = "Default";
 
 // The value in the config file as plain text, without TOML quoting.
 inline std::string GetConfigValueText(cvar::IConfigVar* var) {
@@ -296,7 +297,10 @@ inline std::string CvarValueToDisplayName(const std::string& name,
     return value.empty() || value == "auto" ? AutoInterfaceDisplayName()
                                             : value;
   }
-  if (xe::kernel::FindVoiceDevice(name)) {
+  if (xe::kernel::FindHostDevice(name)) {
+    if (value == xe::kernel::kDefaultHostDevice) {
+      return kDefaultDeviceDisplayName;
+    }
     return value.empty() ? kNoDeviceDisplayName : value;
   }
   const auto* options = FindIntCvarEnumOptions(name);
@@ -323,7 +327,10 @@ inline std::string DisplayNameToCvarValue(const std::string& name,
   if (name == "systemlink_cross_platform_interface") {
     return display_name == AutoInterfaceDisplayName() ? "auto" : display_name;
   }
-  if (xe::kernel::FindVoiceDevice(name)) {
+  if (xe::kernel::FindHostDevice(name)) {
+    if (display_name == kDefaultDeviceDisplayName) {
+      return xe::kernel::kDefaultHostDevice;
+    }
     return display_name == kNoDeviceDisplayName ? "" : display_name;
   }
   const auto* options = FindIntCvarEnumOptions(name);

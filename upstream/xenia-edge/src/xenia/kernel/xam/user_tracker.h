@@ -11,8 +11,10 @@
 #define XENIA_KERNEL_XAM_USER_TRACKER_H_
 
 #include <chrono>
+#include <optional>
 #include <set>
 #include <span>
+#include <string>
 
 #include "xenia/xbox.h"
 
@@ -58,6 +60,8 @@ class UserTracker {
 
   // User related methods
   bool UnlockAchievement(uint64_t xuid, uint32_t achievement_id);
+  // The name of the award, or nothing when the user doesn't newly earn it.
+  std::optional<std::string> EarnAvatarAward(uint64_t xuid, uint32_t award_id);
   void RefreshTitleSummary(uint64_t xuid, uint32_t title_id);
 
   // Context
@@ -79,7 +83,7 @@ class UserTracker {
   std::optional<UserSetting> GetSetting(UserProfile* user, uint32_t title_id,
                                         uint32_t setting_id) const;
 
-  bool GetUserSetting(uint64_t xuid, uint32_t title_id, uint32_t setting_id,
+  bool GetUserSetting(UserProfile* user, uint32_t title_id, uint32_t setting_id,
                       X_USER_PROFILE_SETTING* setting_ptr,
                       uint32_t& extended_data_address) const;
   std::pair<uint32_t, uint32_t> GetUserSubscriptionData(
@@ -99,14 +103,21 @@ class UserTracker {
   std::span<const uint8_t> GetAchievementIcon(uint64_t xuid, uint32_t title_id,
                                               uint32_t achievement_id) const;
 
+  // Avatar awards
+  std::vector<AvatarAward> GetUserTitleAvatarAwards(uint64_t xuid,
+                                                    uint32_t title_id) const;
+
   // Images
   bool UpdateUserIcon(uint64_t xuid, std::span<const uint8_t> icon_data);
 
   std::span<const uint8_t> GetIcon(uint64_t xuid, uint32_t title_id,
                                    XTileType tile_type, uint64_t tile_id) const;
+  bool WriteIcon(uint64_t xuid, uint32_t title_id, XTileType tile_type,
+                 std::span<const uint8_t> png);
 
  private:
   bool IsUserTracked(uint64_t xuid) const;
+  XLanguage GetTitleLanguage() const;
 
   void UpdateSettingValue(uint64_t xuid, uint32_t title_id,
                           UserSettingId setting_id, int32_t difference);

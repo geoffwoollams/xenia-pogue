@@ -94,6 +94,9 @@ std::optional<ProtectionKeys> DeriveBroadcast(
 // |key|.
 RegistrationKeys DeriveRegistration(const Key& broadcast_auth, const KeyId& id,
                                     const Key& key);
+// Keys every edition of a title shares, as editions may have broadcast keys of
+// their own. They come from the title ID alone, so they keep nothing secret.
+RegistrationKeys DeriveTitle(uint32_t title_id);
 TrafficKeys DeriveTraffic(const Key& registration_auth, const DhValue& shared,
                           const Block& initiator, const Block& responder);
 Block PacketIv(const Block& seed, uint32_t sequence);
@@ -195,6 +198,10 @@ bool Encode(const ProtectionKeys& keys, uint32_t spi, uint32_t sequence,
 std::optional<Packet> Decode(const ProtectionKeys& keys, uint32_t spi,
                              uint32_t sequence, std::span<const uint8_t> wire,
                              bool discovery = false);
+
+// Whether |wire| is a title's UDP or VDP datagram to one machine and carries
+// more than voice, going by its header alone.
+bool DatagramWithGameData(std::span<const uint8_t> wire);
 
 // Guest VDP datagrams start with the big endian size of the encrypted part,
 // the rest is sent in the clear.

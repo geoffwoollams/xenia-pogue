@@ -1,20 +1,23 @@
 diff --git a/src/xenia/net/live_directory.cc b/src/xenia/net/live_directory.cc
-index ea74d252af..40654a3894 100644
+index aebd71b65f..2207c1dea6 100644
 --- a/src/xenia/net/live_directory.cc
 +++ b/src/xenia/net/live_directory.cc
-@@ -285,7 +285,11 @@ bool LiveDirectory::Receive(const Context& context,
+@@ -294,9 +294,14 @@ bool LiveDirectory::Receive(const Context& context,
    }
    auto search = std::ranges::find(searches_, header->nonce, &Pending::nonce);
    if (search != searches_.end()) {
--    if (auto answer = directory::DecodeAnswer(keys_, frame.payload)) {
 +    // No network has so many, whatever one console says.
 +    constexpr size_t kMostFound = 1024;
-+    if (auto answer = directory::DecodeAnswer(keys_, frame.payload);
-+        answer && (search->found.size() < kMostFound ||
-+                   search->found.contains(answer->id))) {
-       search->found[answer->id] = std::move(answer->description);
+     for (const auto& keys : keys_) {
+       if (auto answer = directory::DecodeAnswer(keys, frame.payload)) {
+-        search->found[answer->id] = std::move(answer->description);
++        if (search->found.size() < kMostFound ||
++            search->found.contains(answer->id)) {
++          search->found[answer->id] = std::move(answer->description);
++        }
+         break;
+       }
      }
-   }
 diff --git a/src/xenia/net/packet_transport.cc b/src/xenia/net/packet_transport.cc
 index 43daa8137d..17c84bb04a 100644
 --- a/src/xenia/net/packet_transport.cc
@@ -872,7 +875,7 @@ index 43daa8137d..17c84bb04a 100644
  
  std::unique_ptr<PacketTransport> OpenHostTransport(const HostInterface& host,
 diff --git a/src/xenia/net/packet_transport.h b/src/xenia/net/packet_transport.h
-index b4545b73b1..99c6e146c3 100644
+index 68616607fc..edf982839b 100644
 --- a/src/xenia/net/packet_transport.h
 +++ b/src/xenia/net/packet_transport.h
 @@ -55,6 +55,9 @@ class PacketTransport {
@@ -885,7 +888,7 @@ index b4545b73b1..99c6e146c3 100644
    // Whether |machine| was heard on the LAN, or what stands in for one, rather
    // than only in a Live session over the internet.
    virtual bool OnLan(const Mac& machine) const { return true; }
-@@ -76,6 +79,10 @@ class PacketTransport {
+@@ -79,6 +82,10 @@ class PacketTransport {
    }
  };
  
@@ -896,7 +899,7 @@ index b4545b73b1..99c6e146c3 100644
  // Host byte order.
  struct UdpEndpoint {
    uint32_t address = 0;
-@@ -90,13 +97,50 @@ std::unique_ptr<PacketTransport> OpenKaiTransport(const Mac& mac,
+@@ -93,13 +100,50 @@ std::unique_ptr<PacketTransport> OpenKaiTransport(const Mac& mac,
                                                    UdpEndpoint engine,
                                                    std::string& error);
  
@@ -951,18 +954,18 @@ index b4545b73b1..99c6e146c3 100644
  // |host|'s address, on UDP |port| both ways, and receives the datagrams that
  // arrive there as frames.
 diff --git a/src/xenia/net/xnet.cc b/src/xenia/net/xnet.cc
-index a65b35239b..64c796f654 100644
+index 18702e9098..d85795d084 100644
 --- a/src/xenia/net/xnet.cc
 +++ b/src/xenia/net/xnet.cc
-@@ -1536,6 +1536,7 @@ class XNet::Stream final : public XNetStream {
+@@ -1559,6 +1559,7 @@ class XNet::Stream final : public XNetStream {
      if (!state_->transport->healthy()) {
        return kWsaNetworkDown;
      }
 +    state_->transport->Use();
-     return state_->Reserve(stream_, port);
+     return state_->Reserve(stream_, port, sharing);
    }
  
-@@ -2009,6 +2010,7 @@ uint32_t XNet::RegisterKey(const KeyId& id, const Key& key) {
+@@ -2039,6 +2040,7 @@ uint32_t XNet::RegisterKey(const KeyId& id, const Key& key) {
      return kWsaNoBuffers;
    }
    state_->keys.emplace(id, key);
@@ -970,7 +973,7 @@ index a65b35239b..64c796f654 100644
    if (secure::OnlineKeyId(id)) {
      state_->transport->JoinSession(id, key);
    }
-@@ -2399,6 +2401,7 @@ std::unique_ptr<XNetPort> XNet::Bind(uint16_t port, bool vdp, uint32_t& error) {
+@@ -2429,6 +2431,7 @@ std::unique_ptr<XNetPort> XNet::Bind(uint16_t port, bool vdp, uint32_t& error) {
    }
    auto inbox = std::make_shared<Inbox>();
    state_->ports[{port, vdp}] = inbox;

@@ -22,6 +22,7 @@
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/title_id_utils.h"
+#include "xenia/kernel/xam/live_storage_downloads.h"
 #include "xenia/kernel/xam/user_profile.h"
 #include "xenia/kernel/xam/xam_content_device.h"
 #include "xenia/kernel/xam/xam_state.h"
@@ -758,6 +759,47 @@ X_RESULT ContentManager::CreatePackage(const uint64_t xuid,
     return X_ERROR_ACCESS_DENIED;
   }
   return X_ERROR_SUCCESS;
+}
+
+X_RESULT ContentManager::StorePackage(const uint64_t xuid,
+                                      const XCONTENT_AGGREGATE_DATA& data,
+                                      std::span<const uint8_t> package) {
+  auto global_lock = global_critical_region_.Acquire();
+
+  std::filesystem::path package_path;
+  if (const X_RESULT result = ResolvePackagePath(xuid, data, package_path)) {
+    return result;
+  }
+  std::error_code ec;
+  if (std::filesystem::exists(package_path, ec)) {
+    return X_ERROR_ALREADY_EXISTS;
+  }
+
+  return SaveStoredFile(package_path, package) ? X_ERROR_SUCCESS
+                                               : X_ERROR_ACCESS_DENIED;
+}
+
+std::vector<uint8_t> ContentManager::ReadPackageFile(
+    const uint64_t xuid, const XCONTENT_AGGREGATE_DATA& data,
+    const std::string_view name) {
+  auto global_lock = global_critical_region_.Acquire();
+
+  std::filesystem::path package_path;
+  std::error_code ec;
+  if (ResolvePackagePath(xuid, data, package_path) ||
+      !std::filesystem::exists(package_path, ec)) {
+    return {};
+  }
+  if (std::filesystem::is_directory(package_path, ec)) {
+    const std::filesystem::path path =
+        xe::filesystem::FindChildIgnoringCase(package_path, name);
+    return path.empty() ? std::vector<uint8_t>()
+                        : xe::filesystem::ReadAllBytes(path);
+  }
+  const auto device =
+      vfs::XContentContainerDevice::CreateContentDevice("", package_path);
+  return device && device->Initialize() ? device->ReadFile(name)
+                                        : std::vector<uint8_t>();
 }
 
 X_RESULT ContentManager::CreateContent(const std::string_view root_name,

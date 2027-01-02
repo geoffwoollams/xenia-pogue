@@ -46,6 +46,13 @@ std::span<const uint8_t> AsBytes(std::string_view text) {
   return {reinterpret_cast<const uint8_t*>(text.data()), text.size()};
 }
 
+// Digits and dots, as it's shown to the player and anyone can publish one.
+bool ValidVersion(std::string_view version) {
+  return version.size() <= 16 && std::ranges::all_of(version, [](char c) {
+           return (c >= '0' && c <= '9') || c == '.';
+         });
+}
+
 // The first value of the tag |name|.
 const std::string* FindTag(const nostr::Event& event, std::string_view name) {
   for (const auto& tag : event.tags) {
@@ -114,6 +121,9 @@ struct SessionListings::State {
     nostr::EventId id{};
     // Empty once the session closed, which doesn't open.
     std::string content;
+    // The same sealed with the title ID, empty from hosts that don't.
+    std::string details;
+    std::string version;
   };
   // Follows the title's listings from the first search on, on one
   // subscription that the relays keep sending new listings to.
@@ -134,6 +144,7 @@ struct SessionListings::State {
         keys(nostr::Keys::Generate()),
         title(fmt::format("{:08X}", this->config.title_id)),
         key(nostr::Derive(this->config.title_secret, "xenia listing key")),
+        title_key(nostr::Derive(AsBytes(title), "xenia title listing key")),
         context(std::to_string(kSessionListingKind)) {}
 
   // Publishes what |listing| is now, or closes it.
@@ -157,6 +168,9 @@ struct SessionListings::State {
       for (const auto& [name, value] : listing.current.attributes) {
         event.tags.push_back({"attr", name, value});
       }
+      event.tags.push_back(
+          {"details",
+           nostr::Seal(title_key, listing.current.details, AsBytes(context))});
       event.content =
           nostr::Seal(key, listing.current.details, AsBytes(context));
     }
@@ -186,7 +200,10 @@ struct SessionListings::State {
          (event.created_at == kept.created_at && event.id > kept.id))) {
       return;
     }
-    kept = {event.created_at, event.id, event.content};
+    const std::string* version = FindTag(event, "version");
+    const std::string* details = FindTag(event, "details");
+    kept = {event.created_at, event.id, event.content, details ? *details : "",
+            version && ValidVersion(*version) ? *version : ""};
   }
 
   nostr::RelayPool& relays;
@@ -194,12 +211,15 @@ struct SessionListings::State {
   const nostr::Keys keys;
   const std::string title;
   const nostr::Bytes32 key;
+  const nostr::Bytes32 title_key;
   // Authenticated with the details.
   const std::string context;
 
   std::mutex mutex;
   std::map<KeyId, Listing> listings;
   std::optional<Watch> watch;
+  // Listings the last search found that the title's key doesn't open.
+  size_t unopened = 0;
   // Waiting for the watch to be current.
   std::vector<std::function<void(Details)>> searches;
 };
@@ -282,6 +302,19 @@ void SessionListings::Search(std::function<void(Details details)> done) {
   watch.subscription = state->relays.Subscribe({filter}, std::move(handlers));
 }
 
+std::string SessionListings::HostVersion(const KeyId& id) const {
+  const std::string session = nostr::ToHex(id);
+  std::lock_guard lock(state_->mutex);
+  if (state_->watch) {
+    for (const auto& [owner, found] : state_->watch->found) {
+      if (owner.second == session && !found.content.empty()) {
+        return found.version;
+      }
+    }
+  }
+  return {};
+}
+
 void SessionListings::Tick() {
   State& state = *state_;
   std::vector<std::function<void(Details)>> finished;
@@ -319,11 +352,37 @@ void SessionListings::Tick() {
         return entry.second.created_at < oldest;
       });
       if (!state.searches.empty()) {
+        size_t unopened = 0;
+        std::set<std::string> versions;
         for (const auto& [owner, found] : watch->found) {
-          if (auto opened = nostr::Open(state.key, found.content,
-                                        AsBytes(state.context))) {
-            details.push_back(std::move(*opened));
+          if (found.content.empty()) {
+            continue;
           }
+          auto opened = nostr::Open(state.title_key, found.details,
+                                    AsBytes(state.context));
+          if (!opened) {
+            opened =
+                nostr::Open(state.key, found.content, AsBytes(state.context));
+          }
+          if (opened) {
+            details.push_back(std::move(*opened));
+          } else {
+            ++unopened;
+            if (!found.version.empty()) {
+              versions.insert(found.version);
+            }
+          }
+        }
+        if (std::exchange(state.unopened, unopened) != unopened && unopened) {
+          std::string text;
+          for (const auto& version : versions) {
+            text += (text.empty() ? ", version " : ", ") + version;
+          }
+          XELOGI(
+              "Nostr: {} listed Live sessions can't be joined until their "
+              "hosts update Xenia, as their edition of the title has another "
+              "LAN key{}",
+              unopened, text);
         }
         finished.swap(state.searches);
       }

@@ -1,8 +1,8 @@
 diff --git a/src/xenia/gpu/command_processor.h b/src/xenia/gpu/command_processor.h
-index 124c0538e9..e7d77ca17e 100644
+index e2a2bac607..2616cfee4d 100644
 --- a/src/xenia/gpu/command_processor.h
 +++ b/src/xenia/gpu/command_processor.h
-@@ -201,6 +201,10 @@ class CommandProcessor {
+@@ -204,6 +204,10 @@ class CommandProcessor {
        const std::filesystem::path& cache_root, uint32_t title_id, bool blocking,
        std::function<void()> completion_callback = nullptr);
  
@@ -13,7 +13,7 @@ index 124c0538e9..e7d77ca17e 100644
    void RequestFrameTrace(const std::filesystem::path& root_path);
    // Sets the frame numbers to capture as frame traces, counted by the swaps
    // before them. Must be called before Initialize.
-@@ -422,8 +426,9 @@ class CommandProcessor {
+@@ -425,8 +429,9 @@ class CommandProcessor {
    }
  
    // Fences and interrupts, which the guest takes as the GPU being past the
@@ -25,7 +25,7 @@ index 124c0538e9..e7d77ca17e 100644
    // value is in guest byte order. physical_address is where the fence lands,
    // whichever view destination points through.
    void WriteGuestFence(uint8_t* destination, uint32_t physical_address,
-@@ -582,6 +587,10 @@ class CommandProcessor {
+@@ -585,6 +590,10 @@ class CommandProcessor {
    ZPDReport* FindZPDReport(ReportHandle report_handle);
    // Handles a strict report the guest is waiting on while the ring is empty.
    void PrepareZPDForWait();
@@ -37,7 +37,7 @@ index 124c0538e9..e7d77ca17e 100644
    // reach the guest before it loops again. Fast modes give up on a stuck front
    // report after kFastZPDRetireDeadlineMs.
 diff --git a/src/xenia/gpu/vulkan/vulkan_command_processor.h b/src/xenia/gpu/vulkan/vulkan_command_processor.h
-index a677de1cba..1d880d5638 100644
+index bb48c78af7..04a58ca5c8 100644
 --- a/src/xenia/gpu/vulkan/vulkan_command_processor.h
 +++ b/src/xenia/gpu/vulkan/vulkan_command_processor.h
 @@ -13,6 +13,7 @@

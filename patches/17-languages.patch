@@ -1,8 +1,8 @@
 diff --git a/src/xenia/kernel/xam/achievement_manager.cc b/src/xenia/kernel/xam/achievement_manager.cc
-index 4021bb7cb9..5888d3eaf8 100644
+index fe86241cc2..05d72c06d7 100644
 --- a/src/xenia/kernel/xam/achievement_manager.cc
 +++ b/src/xenia/kernel/xam/achievement_manager.cc
-@@ -17,6 +17,7 @@
+@@ -18,6 +18,7 @@
  #include "xenia/kernel/xam/xdbf/gpd_info.h"
  #include "xenia/ui/audio_helper.h"
  #include "xenia/ui/imgui_guest_notification.h"
@@ -10,16 +10,17 @@ index 4021bb7cb9..5888d3eaf8 100644
  
  DEFINE_bool(show_achievement_notification, true,
              "Show achievement notification on screen.", "UI");
-@@ -167,7 +168,8 @@ void AchievementManager::ShowAchievementEarnedNotification(
+@@ -164,8 +165,8 @@ static void ShowEarnedNotification(const std::string& title,
      ui::AudioHelper::Instance().PlayAchievementSound();
  
      // Show notification
--    new ui::AchievementNotificationWindow(imgui_drawer, "Achievement unlocked",
-+    new ui::AchievementNotificationWindow(imgui_drawer,
-+                                          ui::Shown("Achievement unlocked"),
-                                           description, 0, position);
+-    new ui::AchievementNotificationWindow(imgui_drawer, title, description, 0,
+-                                          position);
++    new ui::AchievementNotificationWindow(imgui_drawer, ui::Shown(title),
++                                          description, 0, position);
    });
  }
+ 
 diff --git a/src/xenia/kernel/xam/ui/create_profile_ui.cc b/src/xenia/kernel/xam/ui/create_profile_ui.cc
 index f1a304efa5..f84dd361dd 100644
 --- a/src/xenia/kernel/xam/ui/create_profile_ui.cc
@@ -325,10 +326,10 @@ index db8dbb3210..07b7eee972 100644
    ProfileManager* profile_manager_ = nullptr;
  
 diff --git a/src/xenia/kernel/xam/xam_ui.h b/src/xenia/kernel/xam/xam_ui.h
-index cea3b80a6e..2bb59e4a35 100644
+index 1930046364..f8b2bbdfa6 100644
 --- a/src/xenia/kernel/xam/xam_ui.h
 +++ b/src/xenia/kernel/xam/xam_ui.h
-@@ -59,15 +59,17 @@ class MessageBoxDialog : public XamGamepadDialog {
+@@ -63,15 +63,17 @@ class MessageBoxDialog : public XamGamepadDialog {
    MessageBoxDialog(xe::ui::ImGuiDrawer* imgui_drawer,
                     xe::hid::InputSystem* input_system, const std::string& title,
                     const std::string& description,
@@ -348,7 +349,7 @@ index cea3b80a6e..2bb59e4a35 100644
      }
    }
  
-@@ -84,6 +86,7 @@ class MessageBoxDialog : public XamGamepadDialog {
+@@ -88,6 +90,7 @@ class MessageBoxDialog : public XamGamepadDialog {
    std::string GetLogResult() const override;
  
   private:
@@ -356,7 +357,7 @@ index cea3b80a6e..2bb59e4a35 100644
    bool has_opened_ = false;
    std::string title_;
    std::string description_;
-@@ -107,7 +110,7 @@ class KeyboardInputDialog : public XamGamepadDialog {
+@@ -111,7 +114,7 @@ class KeyboardInputDialog : public XamGamepadDialog {
          text_buffer_() {
      if (!title_.size()) {
        if (!description_.size()) {

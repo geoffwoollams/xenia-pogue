@@ -47,6 +47,13 @@ static void IME_Quit(SDL_VideoData *videodata);
 static void IME_SetTextInputArea(SDL_VideoData *videodata, HWND hwnd, const SDL_Rect *rect, int cursor);
 #endif // !SDL_DISABLE_WINDOWS_IME
 
+#ifndef IS_HIGH_SURROGATE
+#define IS_HIGH_SURROGATE(x) (((x) >= 0xd800) && ((x) <= 0xdbff))
+#endif
+#ifndef IS_LOW_SURROGATE
+#define IS_LOW_SURROGATE(x) (((x) >= 0xdc00) && ((x) <= 0xdfff))
+#endif
+
 #ifndef MAPVK_VK_TO_VSC
 #define MAPVK_VK_TO_VSC 0
 #endif
@@ -101,7 +108,7 @@ static void WIN_CacheKeymap(HKL layout, SDL_Keymap *keymap)
     ++keymap_cache_size;
 }
 
-static SDL_Keymap *WIN_BuildKeymap()
+static SDL_Keymap *WIN_BuildKeymap(void)
 {
     SDL_Scancode scancode;
     BYTE keyboardState[256] = { 0 };
@@ -721,6 +728,27 @@ static void IME_SetWindow(SDL_VideoData *videodata, SDL_Window *window)
 
 #endif
 
+static int GetFontHeight(HWND hwnd, const LOGFONTW *font)
+{
+    int height = 0;
+
+    HFONT hfont = CreateFontIndirectW(font);
+    if (hfont) {
+        HDC hdc = GetDC(hwnd);
+        if (hdc) {
+            TEXTMETRICW tm;
+            HGDIOBJ old_font = SelectObject(hdc, hfont);
+            if (GetTextMetricsW(hdc, &tm)) {
+                height = tm.tmHeight;
+            }
+            SelectObject(hdc, old_font);
+            ReleaseDC(hwnd, hdc);
+        }
+        DeleteObject(hfont);
+    }
+    return height;
+}
+
 static void IME_SetTextInputArea(SDL_VideoData *videodata, HWND hwnd, const SDL_Rect *rect, int cursor)
 {
     HIMC himc;
@@ -729,21 +757,43 @@ static void IME_SetTextInputArea(SDL_VideoData *videodata, HWND hwnd, const SDL_
     if (himc) {
         COMPOSITIONFORM cof;
         CANDIDATEFORM caf;
-        int font_height = rect->h;
+        int font_height = 0;
+        int top, height;
 
         LOGFONTW font;
+        SDL_zero(font);
         if (ImmGetCompositionFontW(himc, &font)) {
-            font_height = font.lfHeight;
+            if (videodata->ime_font_height && SDL_memcmp(&font, &videodata->ime_font, sizeof(font)) == 0) {
+                font_height = videodata->ime_font_height;
+            } else {
+                font_height = GetFontHeight(hwnd, &font);
+                if (!font_height) {
+                    font_height = SDL_abs(font.lfHeight);
+                }
+                SDL_copyp(&videodata->ime_font, &font);
+                videodata->ime_font_height = font_height;
+            }
+        }
+        if (!font_height) {
+            font_height = rect->h;
+        }
+
+        // The composition text is clipped to the area, so grow it around the center if the font doesn't fit
+        top = rect->y;
+        height = rect->h;
+        if (font_height > height) {
+            top -= (font_height - height) / 2;
+            height = font_height;
         }
 
         SDL_zero(cof);
         cof.dwStyle = CFS_RECT;
         cof.ptCurrentPos.x = rect->x + cursor;
-        cof.ptCurrentPos.y = rect->y + (rect->h - font_height) / 2;
+        cof.ptCurrentPos.y = top + (height - font_height) / 2;
         cof.rcArea.left = rect->x;
         cof.rcArea.right = (LONG)rect->x + rect->w;
-        cof.rcArea.top = rect->y;
-        cof.rcArea.bottom = (LONG)rect->y + rect->h;
+        cof.rcArea.top = top;
+        cof.rcArea.bottom = (LONG)top + height;
         if (SDL_memcmp(&cof, &videodata->ime_composition_area, sizeof(cof)) != 0) {
             SDL_copyp(&videodata->ime_composition_area, &cof);
             ImmSetCompositionWindow(himc, &cof);
@@ -753,11 +803,11 @@ static void IME_SetTextInputArea(SDL_VideoData *videodata, HWND hwnd, const SDL_
         caf.dwIndex = 0;
         caf.dwStyle = CFS_EXCLUDE;
         caf.ptCurrentPos.x = rect->x + cursor;
-        caf.ptCurrentPos.y = rect->y;
+        caf.ptCurrentPos.y = top;
         caf.rcArea.left = rect->x;
         caf.rcArea.right = (LONG)rect->x + rect->w;
-        caf.rcArea.top = rect->y;
-        caf.rcArea.bottom = (LONG)rect->y + rect->h;
+        caf.rcArea.top = top;
+        caf.rcArea.bottom = (LONG)top + height;
         if (SDL_memcmp(&caf, &videodata->ime_candidate_area, sizeof(caf)) != 0) {
             SDL_copyp(&videodata->ime_candidate_area, &caf);
             ImmSetCandidateWindow(himc, &caf);
@@ -802,12 +852,14 @@ static void IME_ClearComposition(SDL_VideoData *videodata)
     IME_SendClearComposition(videodata);
 }
 
-static void IME_GetCompositionString(SDL_VideoData *videodata, HIMC himc, DWORD string)
+static void IME_GetCompositionString(SDL_VideoData *videodata, HIMC himc, LPARAM *lParam, DWORD string)
 {
     LONG length;
     DWORD dwLang = ((DWORD_PTR)videodata->ime_hkl & 0xffff);
 
-    videodata->ime_cursor = LOWORD(ImmGetCompositionStringW(himc, GCS_CURSORPOS, 0, 0));
+    if (*lParam & GCS_CURSORPOS) {
+        videodata->ime_cursor = LOWORD(ImmGetCompositionStringW(himc, GCS_CURSORPOS, 0, 0));
+    }
     videodata->ime_selected_start = 0;
     videodata->ime_selected_length = 0;
     SDL_DebugIMELog("Cursor = %d", videodata->ime_cursor);
@@ -825,6 +877,11 @@ static void IME_GetCompositionString(SDL_VideoData *videodata, HIMC himc, DWORD 
         length = 0;
     }
     length /= sizeof(WCHAR);
+
+    if (!(*lParam & GCS_CURSORPOS)) {
+        // If the IME doesn't support GCS_CURSORPOS, default the cursor to the end of the composition.
+        videodata->ime_cursor = length;
+    }
 
     if ((dwLang == LANG_CHT || dwLang == LANG_CHS) &&
         videodata->ime_cursor > 0 &&
@@ -890,9 +947,36 @@ static void IME_SendInputEvent(SDL_VideoData *videodata)
     videodata->ime_cursor = 0;
 }
 
+// Convert an offset in UTF-16 code units to an offset in codepoints
+static int IME_GetCodepointOffset(const WCHAR *text, int offset)
+{
+    int count = 0;
+
+    for (int i = 0; i < offset && text[i]; ++i) {
+        if (i > 0 && IS_LOW_SURROGATE(text[i]) && IS_HIGH_SURROGATE(text[i - 1])) {
+            // We already counted this character, skip it
+            continue;
+        }
+        ++count;
+    }
+    return count;
+}
+
+static void IME_SendEditingText(const WCHAR *text, int start, int length)
+{
+    int codepoint_start = IME_GetCodepointOffset(text, start);
+    int codepoint_end = IME_GetCodepointOffset(text, start + length);
+    int codepoint_length = (codepoint_end - codepoint_start);
+
+    char *utf8_text = WIN_StringToUTF8W(text);
+    if (utf8_text) {
+        SDL_SendEditingText(utf8_text, codepoint_start, codepoint_length);
+        SDL_free(utf8_text);
+    }
+}
+
 static void IME_SendEditingEvent(SDL_VideoData *videodata)
 {
-    char *s = NULL;
     WCHAR *buffer = NULL;
     size_t size = videodata->ime_composition_length;
     if (videodata->ime_readingstring[0]) {
@@ -917,19 +1001,15 @@ static void IME_SendEditingEvent(SDL_VideoData *videodata)
         SDL_wcslcpy(buffer, videodata->ime_composition, size);
     }
 
-    s = WIN_StringToUTF8W(buffer);
-    if (s) {
-        if (videodata->ime_readingstring[0]) {
-            SDL_SendEditingText(s, videodata->ime_cursor, (int)SDL_wcslen(videodata->ime_readingstring));
-        } else if (videodata->ime_cursor == videodata->ime_selected_start) {
-            SDL_SendEditingText(s, videodata->ime_selected_start, videodata->ime_selected_length);
-        } else {
-            SDL_SendEditingText(s, videodata->ime_cursor, 0);
-        }
-        if (*s) {
-            videodata->ime_needs_clear_composition = true;
-        }
-        SDL_free(s);
+    if (videodata->ime_readingstring[0]) {
+        IME_SendEditingText(buffer, videodata->ime_cursor, (int)SDL_wcslen(videodata->ime_readingstring));
+    } else if (videodata->ime_cursor == videodata->ime_selected_start) {
+        IME_SendEditingText(buffer, videodata->ime_selected_start, videodata->ime_selected_length);
+    } else {
+        IME_SendEditingText(buffer, videodata->ime_cursor, 0);
+    }
+    if (*buffer) {
+        videodata->ime_needs_clear_composition = true;
     }
     SDL_free(buffer);
 }
@@ -1004,8 +1084,6 @@ static void IME_GetCandidateList(SDL_VideoData *videodata, HWND hwnd)
                         UINT page_start = 0;
                         UINT page_size = 0;
 
-                        videodata->ime_candsel = cand_list->dwSelection;
-
                         if (LANG() == LANG_CHS && IME_GetId(videodata, 0)) {
                             const UINT maxcandchar = 18;
                             size_t cchars = 0;
@@ -1026,11 +1104,21 @@ static void IME_GetCandidateList(SDL_VideoData *videodata, HWND hwnd)
                             page_size = i - page_start;
                         } else {
                             page_size = SDL_min(cand_list->dwPageSize == 0 ? MAX_CANDLIST : cand_list->dwPageSize, MAX_CANDLIST);
-                            page_start = (cand_list->dwSelection / page_size) * page_size;
+                            page_start = cand_list->dwPageStart;
+                            if (cand_list->dwSelection < page_start || cand_list->dwSelection - page_start >= page_size) {
+                                page_start = (cand_list->dwSelection / page_size) * page_size;
+                            }
                         }
                         for (i = page_start, j = 0; (DWORD)i < cand_list->dwCount && j < page_size; i++, j++) {
                             LPCWSTR candidate = (LPCWSTR)((DWORD_PTR)cand_list + cand_list->dwOffset[i]);
                             IME_AddCandidate(videodata, j, candidate);
+                        }
+
+                        // The candidates are indexed from the start of the page, not the whole list
+                        if (cand_list->dwSelection >= page_start && cand_list->dwSelection - page_start < (DWORD)videodata->ime_candcount) {
+                            videodata->ime_candsel = (int)(cand_list->dwSelection - page_start);
+                        } else {
+                            videodata->ime_candsel = -1;
                         }
 
                         has_candidates = true;
@@ -1057,16 +1145,12 @@ bool WIN_HandleIMEMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM *lParam, SD
         SDL_DebugIMELog("WM_IME_SETCONTEXT");
 
         LPARAM element_mask;
-        if (videodata->ime_internal_composition && videodata->ime_internal_candidates) {
-            element_mask = 0;
-        } else {
-            element_mask = ISC_SHOWUIALL;
-            if (videodata->ime_internal_composition) {
-                element_mask &= ~ISC_SHOWUICOMPOSITIONWINDOW;
-            }
-            if (videodata->ime_internal_candidates) {
-                element_mask &= ~ISC_SHOWUIALLCANDIDATEWINDOW;
-            }
+        element_mask = ISC_SHOWUIALL;
+        if (videodata->ime_internal_composition) {
+            element_mask &= ~ISC_SHOWUICOMPOSITIONWINDOW;
+        }
+        if (videodata->ime_internal_candidates) {
+            element_mask &= ~ISC_SHOWUIALLCANDIDATEWINDOW;
         }
         *lParam &= element_mask;
 
@@ -1074,6 +1158,7 @@ bool WIN_HandleIMEMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM *lParam, SD
     } else if (msg == WM_IME_STARTCOMPOSITION) {
         SDL_DebugIMELog("WM_IME_STARTCOMPOSITION");
         if (videodata->ime_internal_composition) {
+            videodata->ime_cursor = 0;
             // Windows may still display a composition dialog even with
             // ISC_SHOWUICOMPOSITIONWINDOW cleared, so trap the message
             // here to prevent that (even when the IME is disabled).
@@ -1113,14 +1198,14 @@ bool WIN_HandleIMEMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM *lParam, SD
             himc = ImmGetContext(hwnd);
             if (*lParam & GCS_RESULTSTR) {
                 SDL_DebugIMELog("GCS_RESULTSTR");
-                IME_GetCompositionString(videodata, himc, GCS_RESULTSTR);
+                IME_GetCompositionString(videodata, himc, lParam, GCS_RESULTSTR);
                 IME_SendClearComposition(videodata);
                 IME_SendInputEvent(videodata);
             }
             if (*lParam & GCS_COMPSTR) {
                 SDL_DebugIMELog("GCS_COMPSTR");
                 videodata->ime_readingstring[0] = 0;
-                IME_GetCompositionString(videodata, himc, GCS_COMPSTR);
+                IME_GetCompositionString(videodata, himc, lParam, GCS_COMPSTR);
                 IME_SendEditingEvent(videodata);
             }
             ImmReleaseContext(hwnd, himc);

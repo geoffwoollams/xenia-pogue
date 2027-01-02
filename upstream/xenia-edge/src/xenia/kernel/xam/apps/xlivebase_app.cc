@@ -32,6 +32,7 @@
 #include "xenia/base/utf8.h"
 #include "xenia/emulator.h"
 #include "xenia/kernel/user_module.h"
+#include "xenia/kernel/util/wait_for_result.h"
 #include "xenia/kernel/util/xex2_info.h"
 #include "xenia/kernel/xam/live_friends.h"
 #include "xenia/kernel/xam/live_storage.h"
@@ -42,7 +43,6 @@
 #include "xenia/kernel/xam/xam_state.h"
 #include "xenia/kernel/xam/xam_xnet.h"
 #include "xenia/kernel/xenumerator.h"
-#include "xenia/kernel/xevent.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/net/live_directory.h"
 #include "xenia/net/title_servers/query_search.h"
@@ -53,7 +53,6 @@
 #include <asio.hpp>
 
 DECLARE_bool(network_ignore_xstorage_version);
-DECLARE_bool(network_live_local_only);
 
 struct XONLINE_SERVICE_INFO {
   xe::be<uint32_t> id;
@@ -96,6 +95,7 @@ constexpr uint32_t kInviteSendRequest = 0x0587;
 constexpr uint32_t kInviteSendRequestOld = 0x0583;
 constexpr uint32_t kFindUsersRequest = 0x0A03;
 constexpr uint32_t kQuerySearchRequest = 0x0305;
+constexpr uint32_t kValidateAvatarManifestRequest = 0x0716;
 // XONLINE_SERVICE_INFO: the service's ID, address and port.
 constexpr uint32_t kServiceInfoSize = 0xC;
 // XUserFindUsers looks up at most this many FIND_USER_INFO: an XUID, then a
@@ -394,6 +394,9 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
       case kQuerySearchRequest:
         XELOGD("XOnlineQuerySearch({:08X})", task_ptr);
         return XOnlineQuerySearch(task_ptr);
+      case kValidateAvatarManifestRequest:
+        XELOGD("ValidateAvatarManifest({:08X})", task_ptr);
+        return ValidateAvatarManifest(task_ptr);
     }
     XELOGE("Unimplemented XLIVEBASE request {:04X}, msg={:08X}, arg1={:08X}",
            request, message, buffer_ptr);
@@ -484,6 +487,20 @@ X_HRESULT XLiveBaseApp::XStringVerify(uint32_t task_ptr) {
   return X_E_SUCCESS;
 }
 
+X_HRESULT XLiveBaseApp::ValidateAvatarManifest(uint32_t task_ptr) {
+  auto task = memory_->TranslateVirtual(task_ptr);
+  const uint32_t results_ptr =
+      xe::load_and_swap<uint32_t>(task + kTaskResultsOffset);
+  const uint32_t results_size =
+      xe::load_and_swap<uint32_t>(task + kTaskResultsOffset + 4);
+  if (!results_ptr || !results_size) {
+    return X_E_INVALIDARG;
+  }
+  // A single byte, whether the avatar is valid.
+  *memory_->TranslateVirtual(results_ptr) = 1;
+  return X_E_SUCCESS;
+}
+
 // XSTORAGE_BUILD_SERVER_PATH: user index (or XUserIndexNone and an XUID),
 // facility, facility info and its size, file name, then the output path and its
 // length in characters including the terminator. When a path buffer is given,
@@ -543,11 +560,6 @@ X_HRESULT XLiveBaseApp::XStorageBuildServerPath(uint32_t args_ptr) {
   return X_E_SUCCESS;
 }
 
-// Where Xenia keeps the files titles keep on Live.
-static std::filesystem::path StorageFolder(KernelState* kernel_state) {
-  return kernel_state->emulator()->storage_root() / "xstorage";
-}
-
 // The shared files Live had, none when the build had no index of them.
 static const xam::LiveFiles& LiveIndex() {
   static const xam::LiveFiles index = [] {
@@ -564,11 +576,6 @@ static const xam::LiveFiles& LiveIndex() {
     return *std::move(parsed);
   }();
   return index;
-}
-
-static bool CanDownload(KernelState* kernel_state) {
-  return !cvars::network_live_local_only &&
-         kernel_state->emulator()->downloader();
 }
 
 // The version of the running title, or nullopt if it isn't |title_id|.
@@ -773,18 +780,11 @@ std::optional<X_HRESULT> XLiveBaseApp::StartStorageDownload(
     }
     return X_ERROR_IO_PENDING;
   }
-  auto done = object_ref<XEvent>(new XEvent(kernel_state_, true));
-  done->Initialize(true, false);
-  auto result = std::make_shared<X_HRESULT>(X_E_FAIL);
-  if (!start([finish, done, result] {
-        *result = finish();
-        done->Set(0, false);
-      })) {
-    return std::nullopt;
-  }
   // The results may be in this thread's stack.
-  done->Wait(0, 0, 0, nullptr, false);
-  return *result;
+  return util::WaitForResult<X_HRESULT>(
+      kernel_state_, [&](std::function<void(X_HRESULT)> done) {
+        start([finish, done = std::move(done)] { done(finish()); });
+      });
 }
 
 X_HRESULT XLiveBaseApp::XStorageEnumerate(uint32_t task_ptr) {

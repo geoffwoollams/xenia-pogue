@@ -14,6 +14,8 @@ for p in patches/*.patch; do
 done
 # In place of a header of Microsoft's
 cp src/pe_image.h "$new/src/xenia/base/pe_image.h"
+# In place of tables of the console's
+cp src/avatar_skeleton.cc "$new/src/xenia/kernel/xam/"
 # Scores are kept on this computer
 cp src/leaderboard_store.h src/leaderboard_store.cc "$new/src/xenia/net/"
 # What the windows say, in other languages

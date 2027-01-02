@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
@@ -73,6 +74,11 @@ std::vector<SessionAttribute> GamerAttributes(KernelState* kernel_state,
                                               uint32_t user_index,
                                               bool gamertag);
 
+// Where Xenia keeps the files titles keep on Live.
+std::filesystem::path StorageFolder(KernelState* kernel_state);
+// Whether files that Live had may be downloaded.
+bool CanDownload(KernelState* kernel_state);
+
 // The Live sessions on the running title's LAN, served by its XNet from first
 // use. Null without an XNet.
 std::shared_ptr<net::LiveDirectory> GetLiveDirectory(KernelState* kernel_state);
@@ -88,13 +94,14 @@ struct LocalPresence {
   std::u16string format;
   std::u16string rich_presence;
   // The presence session the user is in, zero for none, with the state bits
-  // it gives them and its info sealed with the title's keys.
+  // it gives them and its info sealed as net::presence::User's.
   net::KeyId session{};
   uint32_t state = 0;
   // Whether the user may invite others to it.
   bool invitable = false;
   SessionInfo session_info{};
   std::vector<uint8_t> sealed_info;
+  std::vector<uint8_t> title_sealed_info;
   uint32_t filled_slots = 0;
   uint32_t max_slots = 0;
 };

@@ -18,7 +18,9 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
+#include <vector>
 
 #include "xenia/cpu/export_resolver.h"
 #include "xenia/kernel/kernel_module.h"
@@ -36,6 +38,10 @@
 namespace xe {
 namespace kernel {
 namespace xam {
+
+// The launch data that opens |uri|, an Emulator::back_uri(), in the dashboard.
+std::vector<uint8_t> GetDashboardUriLaunchData(uint32_t user_index,
+                                               std::string_view uri);
 
 class XamModule : public KernelModule {
  public:
@@ -78,8 +84,8 @@ class XamModule : public KernelModule {
   // Carries presence and invites over the LAN from when XNet starts. Never
   // waits on XNet, as presence changes under the global critical region.
   std::shared_ptr<net::PresenceBackend> presence_backend();
-  // The keys that seal sessions for consoles of the title, none before XNet
-  // starts.
+  // The keys that seal sessions for consoles with the title's LAN key, none
+  // before XNet starts.
   std::optional<net::secure::RegistrationKeys> title_keys();
   // Stops XNet for good, joining its worker, whose callbacks into the
   // kernel take the global critical region.

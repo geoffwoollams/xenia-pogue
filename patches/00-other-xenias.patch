@@ -872,7 +872,7 @@ index a105224c2b..e1f73473a0 100644
        return nullptr;
      }
 diff --git a/src/xenia/gpu/command_processor.cc b/src/xenia/gpu/command_processor.cc
-index b737ec1fb1..f317d57a0b 100644
+index 42f987a0a3..71a31624b8 100644
 --- a/src/xenia/gpu/command_processor.cc
 +++ b/src/xenia/gpu/command_processor.cc
 @@ -10,6 +10,8 @@
@@ -892,7 +892,7 @@ index b737ec1fb1..f317d57a0b 100644
  #include "xenia/base/clock.h"
  #include "xenia/base/cvar.h"
  #include "xenia/base/logging.h"
-@@ -1458,6 +1461,13 @@ void CommandProcessor::QueueZPDReport(uint32_t report_address) {
+@@ -1459,6 +1462,13 @@ void CommandProcessor::QueueZPDReport(uint32_t report_address) {
      report.speculative_value = zpd_speculative_sample_counter_;
      report.speculative = true;
      WriteZPDReport(report_address, report.speculative_value);
@@ -906,7 +906,7 @@ index b737ec1fb1..f317d57a0b 100644
    }
    zpd_awaited_report_count_ += report.awaited;
    zpd_reports_.push_back(report);
-@@ -1722,6 +1732,23 @@ void CommandProcessor::PrepareZPDForWait() {
+@@ -1723,6 +1733,23 @@ void CommandProcessor::PrepareZPDForWait() {
    PumpPendingRetire();
  }
  
@@ -930,7 +930,7 @@ index b737ec1fb1..f317d57a0b 100644
  void CommandProcessor::PumpPendingRetire() {
    bool rebase_needed = false;
    while (!zpd_reports_.empty()) {
-@@ -1745,7 +1772,12 @@ void CommandProcessor::PumpPendingRetire() {
+@@ -1746,7 +1773,12 @@ void CommandProcessor::PumpPendingRetire() {
      }
      zpd_pending_retire_start_ms_ = 0;
  
@@ -944,7 +944,7 @@ index b737ec1fb1..f317d57a0b 100644
      if (front.speculative) {
        if (fast_zpd_report_cached_deltas_.size() >= kFastZPDCacheMaxEntries &&
            !fast_zpd_report_cached_deltas_.count(front.address)) {
-@@ -1756,7 +1788,7 @@ void CommandProcessor::PumpPendingRetire() {
+@@ -1757,7 +1789,7 @@ void CommandProcessor::PumpPendingRetire() {
      if (!front.speculative) {
        WriteZPDReport(front.address, zpd_sample_counter_);
      } else if (front.speculative_value != zpd_sample_counter_) {
@@ -953,7 +953,7 @@ index b737ec1fb1..f317d57a0b 100644
        zpd_stats_.speculative_corrections++;
        rebase_needed = true;
      }
-@@ -1772,10 +1804,14 @@ void CommandProcessor::PumpPendingRetire() {
+@@ -1773,10 +1805,14 @@ void CommandProcessor::PumpPendingRetire() {
      XenosZPDReport running = zpd_sample_counter_;
      for (ZPDReport& report : zpd_reports_) {
        assert_true(report.speculative);
@@ -971,10 +971,10 @@ index b737ec1fb1..f317d57a0b 100644
      }
      zpd_speculative_sample_counter_ = running;
 diff --git a/src/xenia/gpu/command_processor.h b/src/xenia/gpu/command_processor.h
-index 3fa84fa810..124c0538e9 100644
+index f089600b35..e2a2bac607 100644
 --- a/src/xenia/gpu/command_processor.h
 +++ b/src/xenia/gpu/command_processor.h
-@@ -473,6 +473,9 @@ class CommandProcessor {
+@@ -476,6 +476,9 @@ class CommandProcessor {
      XenosZPDReport speculative_value;
      XenosZPDReport speculative_delta;
      bool speculative = false;
@@ -984,7 +984,7 @@ index 3fa84fa810..124c0538e9 100644
      // For strict, when a report holds the D3D sentinel.
      // Only these are worth blocking a wait for.
      bool awaited = false;
-@@ -589,6 +592,9 @@ class CommandProcessor {
+@@ -592,6 +595,9 @@ class CommandProcessor {
          memory_->TranslatePhysical<xenos::xe_gpu_depth_sample_counts*>(
              report_address));
    }
@@ -1079,10 +1079,10 @@ index c715961954..3169179baa 100644
  // Whether the draw only overwrites color, with no depth/stencil, blending or
  // coverage from alpha, like passes generating an image do.
 diff --git a/src/xenia/gpu/pm4_command_processor_implement.h b/src/xenia/gpu/pm4_command_processor_implement.h
-index 993114a4ce..4a5f89455a 100644
+index 5b1c497dc1..08adca281a 100644
 --- a/src/xenia/gpu/pm4_command_processor_implement.h
 +++ b/src/xenia/gpu/pm4_command_processor_implement.h
-@@ -1044,6 +1044,11 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
+@@ -1055,6 +1055,11 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
      }
    } while (!matched);
  
@@ -1262,10 +1262,10 @@ index cc34e1ebdf..5e2a6240ed 100644
          spv::OpSelect, type_float4_,
          builder_->smearScalar(spv::NoPrecision, rect_positions_have_nan,
 diff --git a/src/xenia/gpu/vulkan/vulkan_command_processor.cc b/src/xenia/gpu/vulkan/vulkan_command_processor.cc
-index a144733598..e9e8b0d404 100644
+index 362921792d..e4de8da618 100644
 --- a/src/xenia/gpu/vulkan/vulkan_command_processor.cc
 +++ b/src/xenia/gpu/vulkan/vulkan_command_processor.cc
-@@ -3886,8 +3886,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
+@@ -3888,8 +3888,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
  
      // Compute which color render targets are used.
      normalized_color_mask =
@@ -1363,10 +1363,10 @@ index 5f6a8950c1..f11ea8e1f0 100644
    VkShaderModule GetTessellationControlShader(
        PipelineTessellationMode mode, PipelineTessellationPatchType patch_type,
 diff --git a/src/xenia/kernel/kernel_state.cc b/src/xenia/kernel/kernel_state.cc
-index e804ac8a50..6b89f9d68a 100644
+index b531c467e7..4ea6a6179b 100644
 --- a/src/xenia/kernel/kernel_state.cc
 +++ b/src/xenia/kernel/kernel_state.cc
-@@ -94,6 +94,7 @@ KernelState::KernelState(Emulator* emulator)
+@@ -96,6 +96,7 @@ KernelState::KernelState(Emulator* emulator)
  }
  
  KernelState::~KernelState() {
@@ -1374,7 +1374,7 @@ index e804ac8a50..6b89f9d68a 100644
    // Before anything a timer callback touches goes away.
    XTimer::CancelAll();
  
-@@ -1324,6 +1325,41 @@ std::vector<uint32_t> KernelState::GetAllThreadIDs() {
+@@ -1327,6 +1328,41 @@ std::vector<uint32_t> KernelState::GetAllThreadIDs() {
    return thread_ids;
  }
  
@@ -1416,7 +1416,7 @@ index e804ac8a50..6b89f9d68a 100644
  void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
    // Asked outside the global lock, which XNet callbacks take while holding
    // XNet's own lock.
-@@ -1352,6 +1388,13 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
+@@ -1355,6 +1391,13 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
        listener->EnqueueNotification(kXNotificationSystemStorageDevicesChanged,
                                      0);
      }
@@ -1431,7 +1431,7 @@ index e804ac8a50..6b89f9d68a 100644
    if (!has_notified_live_startup_ && listener->mask() & kXNotifyLive) {
      has_notified_live_startup_ = true;
 diff --git a/src/xenia/kernel/kernel_state.h b/src/xenia/kernel/kernel_state.h
-index 4484903c32..67a76538b6 100644
+index 3423b8a10e..4f205770dd 100644
 --- a/src/xenia/kernel/kernel_state.h
 +++ b/src/xenia/kernel/kernel_state.h
 @@ -12,14 +12,17 @@
@@ -1452,7 +1452,7 @@ index 4484903c32..67a76538b6 100644
  #include "xenia/cpu/backend/backend.h"
  #include "xenia/cpu/export_resolver.h"
  #include "xenia/kernel/guest_scheduler.h"
-@@ -375,6 +378,11 @@ class KernelState {
+@@ -380,6 +383,11 @@ class KernelState {
        uint32_t overlapped_ptr, std::function<void()> pre_callback = nullptr,
        std::function<void()> post_callback = nullptr);
  
@@ -1464,7 +1464,7 @@ index 4484903c32..67a76538b6 100644
    uint32_t notification_position_ = 2;
    XDeploymentType deployment_type_ = XDeploymentType::kOther;
    // Launch media mount path, titles can repoint GAME: and D: but not this.
-@@ -503,6 +511,12 @@ class KernelState {
+@@ -509,6 +517,12 @@ class KernelState {
    // does with its own at 0x801A5DE0.
    uint32_t title_loader_lock_ = 0;
  
@@ -1478,10 +1478,10 @@ index 4484903c32..67a76538b6 100644
    object_ref<XHostThread> dispatch_thread_;
    // Guards the dispatch queue, which a timer expiry pushes to while a timer
 diff --git a/src/xenia/kernel/xam/content_manager.cc b/src/xenia/kernel/xam/content_manager.cc
-index 4bb4a577c7..5ce904c071 100644
+index 1972765bc5..e63d2cda4f 100644
 --- a/src/xenia/kernel/xam/content_manager.cc
 +++ b/src/xenia/kernel/xam/content_manager.cc
-@@ -1408,8 +1408,9 @@ bool ContentManager::UpdateSpaData(vfs::Entry* spa_file_update) {
+@@ -1450,8 +1450,9 @@ bool ContentManager::UpdateSpaData(vfs::Entry* spa_file_update) {
    std::vector<uint8_t> data(spa_file_update->size());
  
    size_t read_bytes = 0;
@@ -1494,7 +1494,7 @@ index 4bb4a577c7..5ce904c071 100644
    }
  
 diff --git a/src/xenia/kernel/xam/xam_content.cc b/src/xenia/kernel/xam/xam_content.cc
-index 59d5bc0f9b..9d2760f6a1 100644
+index a6e973dd0a..96966b4ece 100644
 --- a/src/xenia/kernel/xam/xam_content.cc
 +++ b/src/xenia/kernel/xam/xam_content.cc
 @@ -825,6 +825,23 @@ dword_result_t XamContentSetThumbnail_entry(
@@ -1542,10 +1542,10 @@ index 59d5bc0f9b..9d2760f6a1 100644
    std::u16string text_message = xe::load_and_swap<std::u16string>(
        kernel_state()->memory()->TranslateVirtual(error_message->stringTextPtr));
 diff --git a/src/xenia/kernel/xam/xam_info.cc b/src/xenia/kernel/xam/xam_info.cc
-index 4bfe361cb2..d6d8a50f9d 100644
+index e531ef196b..a7f2a20fd3 100644
 --- a/src/xenia/kernel/xam/xam_info.cc
 +++ b/src/xenia/kernel/xam/xam_info.cc
-@@ -626,9 +626,8 @@ dword_result_t XamLoaderGetLaunchData_entry(lpvoid_t buffer_ptr,
+@@ -630,9 +630,8 @@ dword_result_t XamLoaderGetLaunchData_entry(lpvoid_t buffer_ptr,
    XELOGI("XamLoaderGetLaunchData: buffer_size={} copied={} data={}",
           uint32_t(buffer_size), copy_size,
           HexBytes(loader_data.launch_data, kLaunchDataLogBytes));
@@ -1731,10 +1731,10 @@ index 5237cda326..67d8f82aa1 100644
   private:
    static constexpr size_t kWorkerCount = 6;
 diff --git a/src/xenia/kernel/xam/xam_ui.cc b/src/xenia/kernel/xam/xam_ui.cc
-index 3e8c6beef9..e115bbb759 100644
+index 1dd189ac63..fe17bb9bd1 100644
 --- a/src/xenia/kernel/xam/xam_ui.cc
 +++ b/src/xenia/kernel/xam/xam_ui.cc
-@@ -122,12 +122,10 @@ X_RESULT xeXamDispatchDialog(std::function<T*()> create_dialog,
+@@ -135,12 +135,10 @@ X_RESULT xeXamDispatchDialog(std::function<T*()> create_dialog,
      return completion->result;
    };
    auto post = []() {
@@ -1748,7 +1748,7 @@ index 3e8c6beef9..e115bbb759 100644
    };
    if (!overlapped) {
      pre();
-@@ -198,12 +196,9 @@ X_RESULT xeXamDispatchWithoutDialog(std::function<X_RESULT()> run_callback,
+@@ -211,12 +209,9 @@ X_RESULT xeXamDispatchWithoutDialog(std::function<X_RESULT()> run_callback,
      xe::threading::Sleep(std::chrono::milliseconds(25));
    };
    auto post = []() {
@@ -1762,7 +1762,7 @@ index 3e8c6beef9..e115bbb759 100644
    };
    if (!overlapped) {
      pre();
-@@ -224,14 +219,10 @@ X_RESULT xeXamDispatchDialogAsync(std::function<T*()> create_dialog,
+@@ -237,14 +232,10 @@ X_RESULT xeXamDispatchDialogAsync(std::function<T*()> create_dialog,
    auto on_close = [close_callback](T* dialog) {
      close_callback(dialog);
  
@@ -1779,7 +1779,7 @@ index 3e8c6beef9..e115bbb759 100644
    };
    if (!xeXamShowDialog<T>(create_dialog, on_close)) {
      kernel_state()->xam_state()->is_xam_dialog_present_.store(false);
-@@ -1226,8 +1217,7 @@ X_RESULT xeXamShowSigninUI(uint32_t user_index, uint32_t users_needed,
+@@ -1239,8 +1230,7 @@ X_RESULT xeXamShowSigninUI(uint32_t user_index, uint32_t users_needed,
      // The dashboard waits for the UI to show and then close.
      kernel_state()->xam_state()->is_xam_dialog_present_.store(true);
      kernel_state()->BroadcastNotification(kXNotificationSystemUI, true);
@@ -1789,7 +1789,7 @@ index 3e8c6beef9..e115bbb759 100644
        // Like every sign-in notification, with the mask of all signed in slots.
        uint32_t signed_in_mask = 0;
        for (uint32_t i = 0; i < XUserMaxUserCount; i++) {
-@@ -1239,7 +1229,7 @@ X_RESULT xeXamShowSigninUI(uint32_t user_index, uint32_t users_needed,
+@@ -1252,7 +1242,7 @@ X_RESULT xeXamShowSigninUI(uint32_t user_index, uint32_t users_needed,
                                              signed_in_mask);
        kernel_state()->xam_state()->is_xam_dialog_present_.store(false);
        kernel_state()->BroadcastNotification(kXNotificationSystemUI, false);
@@ -1798,7 +1798,7 @@ index 3e8c6beef9..e115bbb759 100644
      return X_ERROR_SUCCESS;
    }
  
-@@ -1436,6 +1426,19 @@ dword_result_t XamShowGamerCardUI_entry(dword_t user_index) {
+@@ -1449,6 +1439,19 @@ dword_result_t XamShowGamerCardUI_entry(dword_t user_index) {
  }
  DECLARE_XAM_EXPORT1(XamShowGamerCardUI, kUserProfiles, kStub);
  
@@ -1819,10 +1819,10 @@ index 3e8c6beef9..e115bbb759 100644
    return xeXamShowProfileUI(user_index);
  }
 diff --git a/src/xenia/kernel/xam/xam_user.cc b/src/xenia/kernel/xam/xam_user.cc
-index 3875420e7d..7d4fcbd8e1 100644
+index afeb27bcbd..0c96684b5f 100644
 --- a/src/xenia/kernel/xam/xam_user.cc
 +++ b/src/xenia/kernel/xam/xam_user.cc
-@@ -270,6 +270,9 @@ uint32_t XamUserReadProfileSettingsEx(
+@@ -272,6 +272,9 @@ uint32_t XamUserReadProfileSettingsEx(
      return X_ERROR_INSUFFICIENT_BUFFER;
    }
  
@@ -1832,22 +1832,16 @@ index 3875420e7d..7d4fcbd8e1 100644
    auto run = [=](uint32_t& extended_error, uint32_t& length) {
      extended_error = 0;
      length = 0;
-@@ -289,12 +292,11 @@ uint32_t XamUserReadProfileSettingsEx(
-     }
- 
-     if (xuids) {
--      uint64_t user_xuid = static_cast<uint64_t>(xuids[0]);
--      if (!kernel_state()->xam_state()->IsUserSignedIn(user_xuid)) {
-+      if (!kernel_state()->xam_state()->IsUserSignedIn(xuid)) {
-         extended_error = X_E_NO_SUCH_USER;
-         return X_ERROR_FUNCTION_FAILED;
-       }
--      user_profile = kernel_state()->xam_state()->GetUserProfile(user_xuid);
-+      user_profile = kernel_state()->xam_state()->GetUserProfile(xuid);
-     }
- 
-     if (!user_profile) {
-@@ -316,7 +318,7 @@ uint32_t XamUserReadProfileSettingsEx(
+@@ -286,7 +289,7 @@ uint32_t XamUserReadProfileSettingsEx(
+     auto* xam_state = kernel_state()->xam_state();
+     const uint32_t settings_title =
+         title_id ? title_id : kernel_state()->title_id();
+-    const uint64_t requested_xuid = xuids ? uint64_t(xuids[0]) : 0;
++    const uint64_t requested_xuid = xuid;
+     UserProfile* user_profile = xuids
+                                     ? xam_state->GetUserProfile(requested_xuid)
+                                     : xam_state->GetUserProfile(user_index);
+@@ -316,7 +319,7 @@ uint32_t XamUserReadProfileSettingsEx(
      std::fill_n(out_setting, setting_count, X_USER_PROFILE_SETTING{});
  
      for (uint32_t n = 0; n < setting_count; ++n) {
@@ -1856,7 +1850,7 @@ index 3875420e7d..7d4fcbd8e1 100644
        if (!UserSetting::is_setting_valid(setting_id)) {
          if (setting_id != 0) {
            XELOGE(
-@@ -387,6 +389,13 @@ dword_result_t XamUserWriteProfileSettings_entry(
+@@ -387,6 +390,13 @@ dword_result_t XamUserWriteProfileSettings_entry(
      return X_ERROR_INVALID_PARAMETER;
    }
  
@@ -1870,7 +1864,7 @@ index 3875420e7d..7d4fcbd8e1 100644
    auto run = [=](uint32_t& extended_error, uint32_t& length) {
      bool was_avatar_setting_changed = false;
      const uint8_t user_index_bit = (1 << user_index) & 0xF;
-@@ -401,8 +410,7 @@ dword_result_t XamUserWriteProfileSettings_entry(
+@@ -401,8 +411,7 @@ dword_result_t XamUserWriteProfileSettings_entry(
        return X_ERROR_NO_SUCH_USER;
      }
  

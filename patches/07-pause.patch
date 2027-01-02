@@ -126,10 +126,10 @@ index ecfe44284e..881e7c03f3 100644
    // and scaling.
    static uint64_t QueryGuestTickCount();
 diff --git a/src/xenia/gpu/command_processor.cc b/src/xenia/gpu/command_processor.cc
-index f317d57a0b..ee5f329c3d 100644
+index 71a31624b8..20c7823ea1 100644
 --- a/src/xenia/gpu/command_processor.cc
 +++ b/src/xenia/gpu/command_processor.cc
-@@ -580,7 +580,8 @@ void CommandProcessor::WorkerThreadMain() {
+@@ -581,7 +581,8 @@ void CommandProcessor::WorkerThreadMain() {
        do {
          // If we spin around too much, revert to a "low-power" state.
          if (loop_count > 500) {
@@ -139,7 +139,7 @@ index f317d57a0b..ee5f329c3d 100644
            xe::threading::Wait(write_ptr_index_event_.get(),
                                std::chrono::milliseconds(wait_time_ms));
            // Strict ZPD may still owe the guest a report it's spinning on with
-@@ -762,6 +763,7 @@ void CommandProcessor::DispatchGuestInterrupt(uint32_t cpu_mask) {
+@@ -763,6 +764,7 @@ void CommandProcessor::DispatchGuestInterrupt(uint32_t cpu_mask) {
  void CommandProcessor::HoldOrPerformGuestSignal(const HeldGuestSignal& signal) {
    uint64_t submission = TakeMemexportSignalSubmission();
    PerformCompletedHeldSignals();
@@ -147,7 +147,7 @@ index f317d57a0b..ee5f329c3d 100644
    if (held_guest_signals_.empty() && submission <= GetCompletedSubmission()) {
      PerformGuestSignal(signal);
      return;
-@@ -855,6 +857,11 @@ void CommandProcessor::PerformHeldSignals(size_t await_count) {
+@@ -856,6 +858,11 @@ void CommandProcessor::PerformHeldSignals(size_t await_count) {
          }
        }
      }
@@ -159,7 +159,7 @@ index f317d57a0b..ee5f329c3d 100644
      PerformGuestSignal(signal);
      held_guest_signals_.pop_front();
      if (await_count) {
-@@ -1667,6 +1674,26 @@ CommandProcessor::ZPDReport* CommandProcessor::FindZPDReport(
+@@ -1668,6 +1675,26 @@ CommandProcessor::ZPDReport* CommandProcessor::FindZPDReport(
    return nullptr;
  }
  
@@ -202,10 +202,10 @@ index 321c58f1bc..7990dbbf4a 100644
                // Read guest_display_refresh_cap cvar each frame to allow
                // runtime changes
 diff --git a/src/xenia/gpu/pm4_command_processor_implement.h b/src/xenia/gpu/pm4_command_processor_implement.h
-index 4a5f89455a..5ba6a5cdd4 100644
+index 08adca281a..de21f169d7 100644
 --- a/src/xenia/gpu/pm4_command_processor_implement.h
 +++ b/src/xenia/gpu/pm4_command_processor_implement.h
-@@ -1024,6 +1024,10 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
+@@ -1035,6 +1035,10 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
          PrepareForWait();
          if (cvars::guest_display_refresh_cap) {
            int64_t wait_ns = int64_t(wait / 0x100) * 1000000;
@@ -451,7 +451,7 @@ index 7a9185cf46..518c2eac6c 100644
    // slice, since a dispatch thread cannot tick while it runs a fiber.
    void WatchdogLoop();
 diff --git a/src/xenia/kernel/kernel_state.cc b/src/xenia/kernel/kernel_state.cc
-index 6b89f9d68a..26c528b6e4 100644
+index 4ea6a6179b..393e52bf55 100644
 --- a/src/xenia/kernel/kernel_state.cc
 +++ b/src/xenia/kernel/kernel_state.cc
 @@ -10,6 +10,7 @@
@@ -462,7 +462,7 @@ index 6b89f9d68a..26c528b6e4 100644
  
  #include "xenia/kernel/kernel_state.h"
  
-@@ -40,6 +41,8 @@
+@@ -41,6 +42,8 @@
  #include "xenia/kernel/xthread.h"
  #include "xenia/kernel/xtimer.h"
  #include "xenia/ui/imgui_host_notification.h"
@@ -471,7 +471,7 @@ index 6b89f9d68a..26c528b6e4 100644
  
  #include "third_party/mbedtls/include/mbedtls/sha1.h"
  
-@@ -95,6 +98,7 @@ KernelState::KernelState(Emulator* emulator)
+@@ -97,6 +100,7 @@ KernelState::KernelState(Emulator* emulator)
  
  KernelState::~KernelState() {
    CancelDelayed();
@@ -479,7 +479,7 @@ index 6b89f9d68a..26c528b6e4 100644
    // Before anything a timer callback touches goes away.
    XTimer::CancelAll();
  
-@@ -271,6 +275,15 @@ const std::unique_ptr<xam::SpaInfo> KernelState::module_xdbf(
+@@ -274,6 +278,15 @@ const std::unique_ptr<xam::SpaInfo> KernelState::module_xdbf(
    if (XSUCCEEDED(exec_module->GetSection(
            fmt::format("{:08X}", exec_module->title_id()).c_str(),
            &resource_data, &resource_size))) {
@@ -495,7 +495,7 @@ index 6b89f9d68a..26c528b6e4 100644
      return std::make_unique<xam::SpaInfo>(std::span<uint8_t>(
          memory()->TranslateVirtual(resource_data), resource_size));
    }
-@@ -958,10 +971,25 @@ X_RESULT KernelState::ApplyTitleUpdate(
+@@ -961,10 +974,25 @@ X_RESULT KernelState::ApplyTitleUpdate(
      }
      fit = fit_of(patch_module);
    } else {
@@ -523,7 +523,7 @@ index 6b89f9d68a..26c528b6e4 100644
      bool any_patch = false;
      for (const auto& title_update : title_updates) {
        {
-@@ -975,10 +1003,13 @@ X_RESULT KernelState::ApplyTitleUpdate(
+@@ -978,10 +1006,13 @@ X_RESULT KernelState::ApplyTitleUpdate(
          }
          const uint32_t version =
              descriptor ? uint32_t(descriptor->target_version_value) : 0;
@@ -540,7 +540,7 @@ index 6b89f9d68a..26c528b6e4 100644
            fit = candidate_fit;
            best_version = version;
          }
-@@ -1002,8 +1033,10 @@ X_RESULT KernelState::ApplyTitleUpdate(
+@@ -1005,8 +1036,10 @@ X_RESULT KernelState::ApplyTitleUpdate(
      }
      emulator_->display_window()->app_context().CallInUIThread([&]() {
        new xe::ui::HostNotificationWindow(
@@ -553,7 +553,7 @@ index 6b89f9d68a..26c528b6e4 100644
      });
      return X_STATUS_SUCCESS;
    }
-@@ -1371,6 +1404,12 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
+@@ -1374,6 +1407,12 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
                             ? xam::PendingInviteUser(this)
                             : std::nullopt;
    auto global_lock = global_critical_region_.Acquire();
@@ -566,7 +566,7 @@ index 6b89f9d68a..26c528b6e4 100644
    notify_listeners_.push_back(retain_object(listener));
  
    // Games seem to expect a few notifications on startup, only for the first
-@@ -1388,7 +1427,8 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
+@@ -1391,7 +1430,8 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
        listener->EnqueueNotification(kXNotificationSystemStorageDevicesChanged,
                                      0);
      }
@@ -576,7 +576,7 @@ index 6b89f9d68a..26c528b6e4 100644
      // A later listener for both system and Live messages gets the signed-in
      // users again (from the Netplay fork): 4E4D07ED and 58410869 can't create
      // Live sessions, and 4D5307D4 won't open its Live menus, without it. Held
-@@ -1620,8 +1660,6 @@ uint32_t KernelState::CreateKeTimestampBundle() {
+@@ -1629,8 +1669,6 @@ uint32_t KernelState::CreateKeTimestampBundle() {
    // Check again under lock - should have been initialized during boot
    if (ke_timestamp_bundle_ptr_) {
      // Already initialized during InitializeKernelGuestGlobals
@@ -585,7 +585,7 @@ index 6b89f9d68a..26c528b6e4 100644
      return ke_timestamp_bundle_ptr_;
    }
  
-@@ -2149,10 +2187,16 @@ void KernelState::InitializeKernelGuestGlobals() {
+@@ -2158,10 +2196,16 @@ void KernelState::InitializeKernelGuestGlobals() {
  
    ke_timestamp_bundle_ptr_ = pKeTimeStampBundle;
  

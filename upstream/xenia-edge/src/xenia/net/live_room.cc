@@ -27,6 +27,7 @@
 #include "xenia/net/nostr/event.h"
 #include "xenia/net/nostr/relay_pool.h"
 #include "xenia/net/nostr/seal.h"
+#include "xenia/net/peer_link.h"
 #include "xenia/net/xnet_secure.h"
 
 #include "third_party/libjuice/include/juice/juice.h"
@@ -47,6 +48,9 @@ constexpr uint32_t kSignalKind = 23360;
 // Relays hand out what they still hold to new subscriptions.
 constexpr int64_t kFreshSeconds = 60;
 constexpr auto kTick = std::chrono::milliseconds(250);
+// While something is due on a link.
+constexpr auto kLinkTick = std::chrono::milliseconds(20);
+constexpr auto kLossReportGap = std::chrono::seconds(10);
 // Hellos sent back to newcomers, at most this often.
 constexpr auto kHelloReplyGap = std::chrono::seconds(2);
 // Ports tried in turn when another program has the room's.
@@ -140,6 +144,8 @@ struct Signal {
   std::string description;
   // The sender's NatName.
   std::string nat;
+  // Whether the sender puts a PeerLink on the connection.
+  bool link = false;
 };
 
 std::string EncodeSignal(const Signal& signal) {
@@ -162,6 +168,10 @@ std::string EncodeSignal(const Signal& signal) {
   if (!signal.nat.empty()) {
     writer.Key("nat");
     writer.String(signal.nat.c_str(), rapidjson::SizeType(signal.nat.size()));
+  }
+  if (signal.link) {
+    writer.Key("link");
+    writer.Bool(true);
   }
   writer.EndObject();
   return {buffer.GetString(), buffer.GetSize()};
@@ -203,6 +213,8 @@ std::optional<Signal> DecodeSignal(std::span<const uint8_t> json) {
   }
   signal.description = string("sdp").value_or("");
   signal.nat = string("nat").value_or("");
+  const auto link = document.FindMember("link");
+  signal.link = link != document.MemberEnd() && link->value.IsTrue();
   return signal;
 }
 
@@ -211,9 +223,36 @@ std::optional<Signal> DecodeSignal(std::span<const uint8_t> json) {
 struct LiveRoom::State {
   // What a libjuice agent's callbacks need, which outlives none of them.
   struct AgentContext {
-    State* state;
-    PeerId peer;
-    uint64_t session;
+    AgentContext(State* state, PeerId peer, uint64_t session, bool linked)
+        : state(state),
+          peer(peer),
+          session(session),
+          linked(linked),
+          link(state->config.ordered,
+               {[this](auto packet) { return connected && Transmit(packet); },
+                [this](auto data) { Deliver(data); }}) {}
+
+    void Deliver(std::span<const uint8_t> data) {
+      if (state->handlers.received) {
+        state->handlers.received(peer, data);
+      }
+    }
+
+    bool Transmit(std::span<const uint8_t> packet) {
+      return juice_send(agent, reinterpret_cast<const char*>(packet.data()),
+                        packet.size()) == JUICE_ERR_SUCCESS;
+    }
+
+    State* const state;
+    const PeerId peer;
+    const uint64_t session;
+    // Whether the peer has a link too, otherwise data is sent as it is.
+    const bool linked;
+    // Set before anything arrives.
+    juice_agent_t* agent = nullptr;
+    std::atomic<bool> connected{false};
+    PeerLink link;
+    Clock::time_point losses_reported = Clock::now();
   };
 
   struct Peer {
@@ -230,47 +269,68 @@ struct LiveRoom::State {
     bool remote_internet = false;
   };
 
+  // Why a peer isn't connected.
+  struct Reason {
+    std::string_view detail;
+    // For the player, empty when nothing went wrong.
+    std::string_view brief = {};
+  };
+
   // Why |peer| didn't connect, as far as the two sides' details and NATs
   // tell. On the room's thread.
-  std::string Unreachable(PeerId id, const Peer& peer) const {
+  Reason Unreachable(PeerId id, const Peer& peer) const {
     if (!peer.described) {
-      return "didn't answer and may have left the session";
+      return {"didn't answer and may have left the session"};
     }
     if (!peer.local_internet) {
-      return config.stun_host.empty()
-                 ? "couldn't connect: no STUN server is set "
-                   "(network_stun_servers), so only players on this network "
-                   "can reach this PC"
-                 : "couldn't connect: this PC got no internet address from "
-                   "the STUN server, so players on other networks can't "
-                   "reach this PC. A firewall may be blocking UDP";
+      if (config.stun_host.empty()) {
+        return {
+            "couldn't connect: no STUN server is set (network_stun_servers), "
+            "so only players on this network can reach this PC",
+            "Can't reach a player, no STUN server is set"};
+      }
+      return {
+          "couldn't connect: this PC got no internet address from the STUN "
+          "server, so players on other networks can't reach this PC. A "
+          "firewall may be blocking UDP",
+          "Can't reach a player, a firewall may be blocking UDP"};
     }
     if (!peer.remote_internet) {
-      return "couldn't connect: their network gave Xenia no internet "
-             "address, so they can't be reached from other networks";
+      return {
+          "couldn't connect: their network gave Xenia no internet address, so "
+          "they can't be reached from other networks",
+          "Can't reach a player, their network may be blocking UDP"};
     }
     const bool local_symmetric = nat == NatType::kSymmetric;
     const auto remote = peer_nats.find(id);
     const bool remote_symmetric =
         remote != peer_nats.end() && remote->second == NatType::kSymmetric;
     if (local_symmetric && remote_symmetric) {
-      return "couldn't connect: both networks give each destination its own "
-             "internet port (symmetric NAT), so neither can aim at the other. "
-             "UPnP or a forwarded port on either side should fix it";
+      return {
+          "couldn't connect: both networks give each destination its own "
+          "internet port (symmetric NAT), so neither can aim at the other. "
+          "UPnP or a forwarded port on either side should fix it",
+          "Can't reach a player, one of you needs UPnP or a forwarded port"};
     }
     if (local_symmetric) {
-      return "couldn't connect: this PC's network gives each destination its "
-             "own internet port (symmetric NAT), which their network doesn't "
-             "let in. UPnP or a forwarded port on this side should fix it";
+      return {
+          "couldn't connect: this PC's network gives each destination its own "
+          "internet port (symmetric NAT), which their network doesn't let in. "
+          "UPnP or a forwarded port on this side should fix it",
+          "Can't reach a player, you need UPnP or a forwarded port"};
     }
     if (remote_symmetric) {
-      return "couldn't connect: their network gives each destination its own "
-             "internet port (symmetric NAT), which this PC's network doesn't "
-             "let in. UPnP or a forwarded port on their side should fix it";
+      return {
+          "couldn't connect: their network gives each destination its own "
+          "internet port (symmetric NAT), which this PC's network doesn't let "
+          "in. UPnP or a forwarded port on their side should fix it",
+          "Can't reach a player, they need UPnP or a forwarded port"};
     }
-    return "couldn't connect: neither network lets a direct connection in. "
-           "Turning on UPnP on either player's router, or forwarding a port, "
-           "should fix it";
+    return {
+        "couldn't connect: neither network lets a direct connection in. "
+        "Turning on UPnP on either player's router, or forwarding a port, "
+        "should fix it",
+        "Can't reach a player, one of you needs UPnP or a forwarded port"};
   }
 
   State(nostr::RelayPool& relays, std::span<const uint8_t> secret,
@@ -304,7 +364,7 @@ struct LiveRoom::State {
     xe::threading::set_name("Live Room");
     std::unique_lock lock(tasks_mutex);
     while (!stopping) {
-      tasks_cv.wait_for(lock, kTick,
+      tasks_cv.wait_for(lock, links_due ? kLinkTick : kTick,
                         [&] { return stopping || !tasks.empty(); });
       if (stopping) {
         break;
@@ -328,26 +388,81 @@ struct LiveRoom::State {
     }
     struct Stalled {
       PeerId id;
-      std::string reason;
-      // A peer that never answered most likely left.
-      bool answered;
+      Reason reason;
     };
     std::vector<Stalled> stalled;
     {
       std::lock_guard lock(peers_mutex);
       for (const auto& [id, peer] : peers) {
         if (!peer.connected && now - peer.started > config.connect_timeout) {
-          stalled.push_back({id, Unreachable(id, peer), peer.described});
+          stalled.push_back({id, Unreachable(id, peer)});
         }
       }
     }
     for (const auto& peer : stalled) {
-      Drop(peer.id, peer.reason, peer.answered);
+      Drop(peer.id, peer.reason);
     }
+    TickLinks();
+  }
+
+  void TickLinks() {
+    // They stay without the lock as only this thread drops peers.
+    std::vector<AgentContext*> linked;
+    {
+      std::lock_guard lock(peers_mutex);
+      for (const auto& [id, peer] : peers) {
+        if (peer.connected && peer.context->linked) {
+          linked.push_back(peer.context.get());
+        }
+      }
+    }
+    links_due = false;
+    const auto now = Clock::now();
+    for (AgentContext* context : linked) {
+      if (context->link.Tick(now)) {
+        links_due = true;
+      }
+      if (now - context->losses_reported >= kLossReportGap) {
+        context->losses_reported = now;
+        ReportLosses(*context);
+      }
+    }
+  }
+
+  // Has the room's thread tick the links soon.
+  void LinkDue() {
+    if (!links_due.exchange(true)) {
+      Post([] {});
+    }
+  }
+
+  static void ReportLosses(AgentContext& context) {
+    const auto losses = context.link.TakeLosses();
+    if (losses.lost) {
+      XELOGI(
+          "ICE: {} of the last {} packets from peer {} got lost, up to {} in a "
+          "row. {} arrived when sent again",
+          losses.lost, losses.packets, PeerName(context.peer), losses.longest,
+          losses.recovered);
+    }
+  }
+
+  // Under the peers' lock.
+  bool SendTo(const Peer& peer, std::span<const uint8_t> data, bool confirm) {
+    AgentContext& context = *peer.context;
+    if (!context.linked) {
+      return context.Transmit(data);
+    }
+    const bool sent = context.link.Send(data, confirm, Clock::now());
+    if (confirm) {
+      LinkDue();
+    }
+    return sent;
   }
 
   void Publish(Signal signal) {
     signal.nat = NatName(nat);
+    signal.link = true;
     nostr::Event event;
     event.created_at = Now();
     event.kind = kSignalKind;
@@ -375,13 +490,13 @@ struct LiveRoom::State {
       peer_nats[signal->from] = ParseNat(signal->nat);
     }
     if (signal->type == "hello") {
-      Hello(signal->from);
+      Hello(signal->from, signal->link);
     } else if (signal->type == "offer") {
-      Offer(signal->from, signal->description);
+      Offer(signal->from, signal->description, signal->link);
     } else if (signal->type == "answer") {
       Answer(signal->from, signal->description);
     } else if (signal->type == "bye") {
-      Drop(signal->from, "left");
+      Drop(signal->from, {"left"});
     }
   }
 
@@ -391,12 +506,12 @@ struct LiveRoom::State {
   }
 
   // The larger id offers so two peers never both do.
-  void Hello(PeerId from) {
+  void Hello(PeerId from, bool linked) {
     if (Known(from)) {
       return;
     }
     if (self > from) {
-      Start(from, true, {});
+      Start(from, true, {}, linked);
       return;
     }
     const auto now = Clock::now();
@@ -406,7 +521,7 @@ struct LiveRoom::State {
     }
   }
 
-  void Offer(PeerId from, const std::string& description) {
+  void Offer(PeerId from, const std::string& description, bool linked) {
     bool restart = false;
     {
       std::lock_guard lock(peers_mutex);
@@ -419,9 +534,9 @@ struct LiveRoom::State {
       }
     }
     if (restart) {
-      Drop(from, "started over");
+      Drop(from, {"started over"});
     }
-    Start(from, false, description);
+    Start(from, false, description, linked);
   }
 
   void Answer(PeerId from, const std::string& description) {
@@ -438,16 +553,17 @@ struct LiveRoom::State {
     }
     // Only this thread destroys agents.
     if (juice_set_remote_description(agent, description.c_str()) < 0) {
-      Drop(from, "sent an answer that doesn't parse");
+      Drop(from, {"sent an answer that doesn't parse"});
       return;
     }
     juice_set_remote_gathering_done(agent);
   }
 
-  void Start(PeerId peer, bool offering, const std::string& offer) {
+  void Start(PeerId peer, bool offering, const std::string& offer,
+             bool linked) {
     for (int attempt = 0; attempt < kPortAttempts; ++attempt) {
-      auto context = std::make_unique<AgentContext>(
-          AgentContext{this, peer, ++next_session});
+      auto context =
+          std::make_unique<AgentContext>(this, peer, ++next_session, linked);
       juice_config_t juice_config = {};
       // The room's agents share its port, which a router may forward.
       juice_config.concurrency_mode = JUICE_CONCURRENCY_MODE_MUX;
@@ -466,6 +582,7 @@ struct LiveRoom::State {
         XELOGW("ICE: can't create an agent for peer {}", PeerName(peer));
         return;
       }
+      context->agent = agent;
       if (!offering) {
         if (juice_set_remote_description(agent, offer.c_str()) < 0) {
           XELOGD("ICE: peer {} sent an offer that doesn't parse",
@@ -502,6 +619,7 @@ struct LiveRoom::State {
       return;
     }
     XELOGW("ICE: no UDP port for peer {}", PeerName(peer));
+    Failed(peer, "Can't reach a player, no UDP port is free");
   }
 
   // The agent of |peer| that |session| was made for, if it's still there.
@@ -521,7 +639,7 @@ struct LiveRoom::State {
     std::array<char, JUICE_MAX_SDP_STRING_LEN> description;
     if (juice_get_local_description(agent, description.data(),
                                     description.size()) < 0) {
-      Drop(peer, "has no local description");
+      Drop(peer, {"has no local description"});
       return;
     }
     std::string sent = description.data();
@@ -547,26 +665,32 @@ struct LiveRoom::State {
       return;
     }
     if (juice_state == JUICE_STATE_FAILED) {
-      std::string reason;
+      Reason reason;
       {
         std::lock_guard lock(peers_mutex);
         const Peer& entry = peers[peer];
-        reason = entry.connected ? "lost the connection, they may have quit "
-                                   "or lost their network"
-                                 : Unreachable(peer, entry);
+        reason = entry.connected
+                     ? Reason{"lost the connection, they may have quit or lost "
+                              "their network",
+                              "Lost the connection to a player"}
+                     : Unreachable(peer, entry);
       }
-      Drop(peer, reason, true);
+      Drop(peer, reason);
       return;
     }
     if (juice_state != JUICE_STATE_CONNECTED &&
         juice_state != JUICE_STATE_COMPLETED) {
       return;
     }
+    bool linked;
     {
       std::lock_guard lock(peers_mutex);
-      if (std::exchange(peers[peer].connected, true)) {
+      Peer& entry = peers[peer];
+      if (std::exchange(entry.connected, true)) {
         return;
       }
+      entry.context->connected = true;
+      linked = entry.context->linked;
     }
     std::array<char, JUICE_MAX_CANDIDATE_SDP_STRING_LEN> local, remote;
     if (juice_get_selected_candidates(agent, local.data(), local.size(),
@@ -576,13 +700,25 @@ struct LiveRoom::State {
     } else {
       XELOGI("ICE: connected to peer {}", PeerName(peer));
     }
+    if (!linked) {
+      XELOGI(
+          "ICE: peer {} runs an older Xenia, so packets that get lost aren't "
+          "sent again",
+          PeerName(peer));
+    }
     if (handlers.connected) {
       handlers.connected(peer);
     }
   }
 
-  // A |failure| is a connection that should have worked, worth a warning.
-  void Drop(PeerId peer, std::string_view reason, bool failure = false) {
+  void Failed(PeerId peer, std::string_view reason) {
+    told_failure = true;
+    if (handlers.failed) {
+      handlers.failed(peer, reason);
+    }
+  }
+
+  void Drop(PeerId peer, Reason reason) {
     Peer dropped;
     {
       std::lock_guard lock(peers_mutex);
@@ -595,10 +731,12 @@ struct LiveRoom::State {
     }
     // No callback runs once this returns.
     juice_destroy(dropped.agent);
-    if (failure) {
-      XELOGW("ICE: peer {} {}", PeerName(peer), reason);
+    ReportLosses(*dropped.context);
+    if (reason.brief.empty()) {
+      XELOGI("ICE: peer {} {}", PeerName(peer), reason.detail);
     } else {
-      XELOGI("ICE: peer {} {}", PeerName(peer), reason);
+      XELOGW("ICE: peer {} {}", PeerName(peer), reason.detail);
+      Failed(peer, reason.brief);
     }
     if (dropped.connected && handlers.gone) {
       handlers.gone(peer);
@@ -623,10 +761,14 @@ struct LiveRoom::State {
 
   static void DataReceived(juice_agent_t*, const char* data, size_t size,
                            void* user) {
-    const auto& context = *static_cast<AgentContext*>(user);
-    if (context.state->handlers.received) {
-      context.state->handlers.received(
-          context.peer, {reinterpret_cast<const uint8_t*>(data), size});
+    auto& context = *static_cast<AgentContext*>(user);
+    const std::span bytes(reinterpret_cast<const uint8_t*>(data), size);
+    if (context.linked) {
+      if (context.link.Arrived(bytes, Clock::now())) {
+        context.state->LinkDue();
+      }
+    } else {
+      context.Deliver(bytes);
     }
   }
 
@@ -643,6 +785,8 @@ struct LiveRoom::State {
   std::condition_variable tasks_cv;
   std::deque<std::function<void()>> tasks;
   bool stopping = false;
+  // Whether something is due on a link.
+  std::atomic<bool> links_due{false};
 
   // Used on the room's thread only.
   Clock::time_point next_hello;
@@ -663,6 +807,8 @@ struct LiveRoom::State {
   // Changed on the room's thread only and read under the lock elsewhere.
   mutable std::mutex peers_mutex;
   std::map<PeerId, Peer> peers;
+  // Whether |failed| was called.
+  std::atomic<bool> told_failure{false};
 
   std::thread thread;
 };
@@ -706,6 +852,14 @@ LiveRoom::~LiveRoom() {
   }
   for (auto& [id, peer] : peers) {
     juice_destroy(peer.agent);
+    State::ReportLosses(*peer.context);
+    // One that never answered may have left before.
+    if (!peer.connected && peer.described) {
+      XELOGW("ICE: peer {} was still connecting when the session closed",
+             PeerName(id));
+      state.Failed(id,
+                   "The session closed while a player was still connecting");
+    }
   }
   ReleasePort(state.port);
 }
@@ -739,21 +893,18 @@ std::string AddForwardedCandidate(std::string_view description,
   return result + line;
 }
 
-bool LiveRoom::Send(PeerId peer, std::span<const uint8_t> data) {
+bool LiveRoom::Send(PeerId peer, std::span<const uint8_t> data, bool confirm) {
   std::lock_guard lock(state_->peers_mutex);
   const auto found = state_->peers.find(peer);
   return found != state_->peers.end() && found->second.connected &&
-         juice_send(found->second.agent,
-                    reinterpret_cast<const char*>(data.data()),
-                    data.size()) == JUICE_ERR_SUCCESS;
+         state_->SendTo(found->second, data, confirm);
 }
 
 void LiveRoom::SendAll(std::span<const uint8_t> data) {
   std::lock_guard lock(state_->peers_mutex);
   for (const auto& [id, peer] : state_->peers) {
     if (peer.connected) {
-      juice_send(peer.agent, reinterpret_cast<const char*>(data.data()),
-                 data.size());
+      state_->SendTo(peer, data, false);
     }
   }
 }
@@ -767,6 +918,11 @@ std::vector<LiveRoom::PeerId> LiveRoom::connected() const {
     }
   }
   return ids;
+}
+
+bool LiveRoom::alone() const {
+  std::lock_guard lock(state_->peers_mutex);
+  return state_->peers.empty() && !state_->told_failure;
 }
 
 }  // namespace xe::net

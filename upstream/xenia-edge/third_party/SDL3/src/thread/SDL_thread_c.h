@@ -44,6 +44,9 @@
 #endif
 #include "../SDL_error_c.h"
 
+// Internal state while SDL_DetachThread() is detaching the system thread
+#define SDL_THREAD_DETACHING ((SDL_ThreadState)-1)
+
 // This is the system-independent thread info structure
 struct SDL_Thread
 {
@@ -54,7 +57,6 @@ struct SDL_Thread
     SDL_error errbuf;
     char *name;
     size_t stacksize; // 0 for default, >0 for user-specified stack size.
-    SDL_Semaphore *ready_sem;  // signals when the thread is set up and about to start running.
     int(SDLCALL *userfunc)(void *);
     void *userdata;
     void *data;
