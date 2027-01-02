@@ -12,6 +12,9 @@ tag=$1 out=dist/$1
 upstream/pogue-overlay/update/release_deltas.py --check || exit 1
 scripts/prepare.sh
 scripts/build.sh $arches
+# for resolving crash reports later
+scripts/keep-unstripped.sh "$tag" build/release/bin/Linux/xenia-pogue=xenia-pogue=dist/xenia-pogue \
+    ${arm64:+build/release-aarch64/bin/Linux/xenia-pogue=aarch64/xenia-pogue=dist/xenia-pogue-aarch64}
 declare -A program=([x86_64]=dist/xenia-pogue [aarch64]=dist/xenia-pogue-aarch64) entry=([x86_64]=runtime [aarch64]=runtime/arm64)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
