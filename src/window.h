@@ -34,6 +34,10 @@ class GameWindow final : public xe::ui::Window {
       : Window(context, title, width, height) {}
   ~GameWindow() override;
 
+  // What the desktop knows the window by: POGUE_OVERLAY_APP_ID, the name of the game's own desktop entry, else "pogue-game".
+  // Not Pogue's own, as its entry's picture would then stand for every game
+  static const char* AppId();
+
   // Called before the window opens
   // only_players: controllers are the menu's once they are opened as a player's, and are heard with another window in front.
   // Without keyboard the keyboard, the mouse and touch do nothing

@@ -240,7 +240,7 @@ class Game {
     menu_->on_action = [this](const PogueOverlayAction& action) { DoAction(action); };
     menu_->on_update = [this] { Pause(); };
     const bool keyboard = xe::hid::DeviceWanted("keyboard");
-    GameWindow::SetApp(name.c_str(), "pogue", launch_.windowed, menu_.get(), launch_.only_players, keyboard);
+    GameWindow::SetApp(name.c_str(), GameWindow::AppId(), launch_.windowed, menu_.get(), launch_.only_players, keyboard);
     watch::Start({[] { return xe::vfs::HostPathFile::IsSaving(saving_since); }, GameWindow::WantsOut});
     if (!SDL_Init(SDL_INIT_VIDEO)) {
       PrintError(fmt::format("no window could be opened: {}", SDL_GetError()));

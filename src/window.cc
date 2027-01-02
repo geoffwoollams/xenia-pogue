@@ -7,8 +7,10 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <iterator>
+#include <string>
 
 #include "menu.h"
 #include "watch.h"
@@ -31,7 +33,7 @@ namespace {
 
 constexpr uint64_t kMouseIdleMs = 3000;
 
-const char* app_id = "pogue";
+const char* app_id = nullptr;
 bool start_windowed = false;
 bool only_players = false;
 bool launchers_icon = false;
@@ -187,6 +189,18 @@ void AppContext::Run() {
       game_window->Update();
     }
   }
+}
+
+const char* GameWindow::AppId() {
+  static const std::string id = [] {
+    const char* given = std::getenv("POGUE_OVERLAY_APP_ID");
+    const std::string said = given ? given : "";
+    const bool fits = !said.empty() && said.size() <= 200 && std::all_of(said.begin(), said.end(), [](unsigned char c) {
+      return std::isalnum(c) || c == '.' || c == '-' || c == '_';
+    });
+    return fits ? said : std::string("pogue-game");
+  }();
+  return id.c_str();
 }
 
 void GameWindow::SetApp(const char* name, const char* id, bool windowed, Menu* over, bool only, bool keyboard) {

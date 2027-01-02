@@ -99,7 +99,7 @@ int main(int argc, char** argv) {
     }
   };
   const bool keyboard = xe::hid::DeviceWanted("keyboard");
-  pogue::GameWindow::SetApp("test", "test", true, &menu, only, keyboard);
+  pogue::GameWindow::SetApp("test", pogue::GameWindow::AppId(), true, &menu, only, keyboard);
   pogue::watch::Start({nullptr, pogue::GameWindow::WantsOut});
   if (!SDL_Init(SDL_INIT_VIDEO)) {
     return 1;
