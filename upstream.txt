@@ -221,7 +221,7 @@ SDL_GameControllerDB https://github.com/mdqinc/SDL_GameControllerDB.git 3fcd764d
     /*
     !/gamecontrollerdb.txt
     !/LICENSE
-pogue-overlay https://github.com/geoffwoollams/pogue-overlay.git fa2ea1475fd0c2ad8bf660bef98cf1de0ea203fc
+pogue-overlay https://github.com/geoffwoollams/pogue-overlay.git f0bceefba782b1bfe6610dced797648d5f56d880
     # not built
     /demo/
     /docker/
